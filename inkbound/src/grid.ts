@@ -26,6 +26,14 @@ export interface ContactOut {
  * WET (ink laid by a shot that is still in flight) or SOLID (captured or border).
  * Timing arrays drive the organic reveal animation on the GPU.
  */
+/** Seconds a new stain takes to finish creeping and dripping over older ink. */
+export const DRIP_SECONDS = 9;
+
+/** Stroke number -> paint layer stored in a byte (1..254, wrapping). */
+function layerOf(stroke: number) {
+  return ((Math.max(1, stroke) - 1) % 254) + 1;
+}
+
 export class Grid {
   readonly w = GW;
   readonly h = GH;
@@ -37,6 +45,13 @@ export class Grid {
   fadeAt = new Float32Array(this.n);
   flashAt = new Float32Array(this.n);
   eatenAt = new Float32Array(this.n);
+  /**
+   * Paint order: which stroke laid each cell's ink (1..254, wrapping). The
+   * shader lets newer ink stain over older ink at their seam instead of
+   * blending the two colours.
+   */
+  layer = new Uint8Array(this.n);
+  private strokes = 0;
 
   interior = (GW - 2 * BORDER) * (GH - 2 * BORDER);
   solidInterior = 0;
@@ -65,8 +80,10 @@ export class Grid {
         this.fadeAt[i] = -100;
         this.flashAt[i] = -100;
         this.eatenAt[i] = -100;
+        this.layer[i] = 0;
       }
     }
+    this.strokes = 0;
     this.solidInterior = 0;
     this.wetList.length = 0;
   }
@@ -168,6 +185,28 @@ export class Grid {
     return false;
   }
 
+  /** True if cell i was reached by the last pocket flood. */
+  inLastPocket(i: number) {
+    return i >= 0 && this.tag[i] === this.lastPocket;
+  }
+
+  /** Mark a disc as solid on a what-if copy of the state (as stampWet then sealWet would). */
+  stampInto(st: Uint8Array, x: number, y: number, r: number) {
+    const x0 = Math.max(0, Math.floor((x - r) / CELL));
+    const x1 = Math.min(GW - 1, Math.floor((x + r) / CELL));
+    const y0 = Math.max(0, Math.floor((y - r) / CELL));
+    const y1 = Math.min(GH - 1, Math.floor((y + r) / CELL));
+    for (let cy = y0; cy <= y1; cy++) {
+      for (let cx = x0; cx <= x1; cx++) {
+        const i = cy * GW + cx;
+        if (st[i] !== EMPTY) continue;
+        const dx = x - (cx + 0.5) * CELL;
+        const dy = y - (cy + 0.5) * CELL;
+        if (dx * dx + dy * dy <= r * r) st[i] = SOLID;
+      }
+    }
+  }
+
   /** Lay wet ink in a disc. Only EMPTY cells take ink. */
   stampWet(x: number, y: number, r: number, t: number, colorIdx: number) {
     const x0 = Math.max(0, Math.floor((x - r) / CELL));
@@ -184,6 +223,7 @@ export class Grid {
         if (dx * dx + dy * dy > r * r) continue;
         this.state[i] = WET;
         this.color[i] = colorIdx;
+        this.layer[i] = layerOf(this.strokes + 1);
         this.wetAt[i] = t;
         this.wetList.push(i);
         added++;
@@ -199,6 +239,7 @@ export class Grid {
    */
   breakWet(t: number, curedBefore = -Infinity): number[] {
     const splashed: number[] = [];
+    this.strokes++; // cured cells keep the stroke's layer
     for (const i of this.wetList) {
       if (this.state[i] !== WET) continue;
       if (this.wetAt[i] <= curedBefore) {
@@ -219,6 +260,7 @@ export class Grid {
   /** The shot landed: wet ink hardens into territory. Returns the trail cells. */
   sealWet(t: number): number[] {
     const cells = this.wetList.slice();
+    this.strokes++; // the capture that follows shares this stroke's layer
     for (const i of cells) {
       if (this.state[i] === WET) {
         this.state[i] = SOLID;
@@ -268,9 +310,22 @@ export class Grid {
    * further than `limit + 1`. Returns 0 if `start` is not open.
    */
   pocketSize(start: number, limit: number): number {
-    const { state, queue, tag } = this;
+    return this.pocketSizeIn(this.state, start, limit);
+  }
+
+  /** Tag of the cells the last pocketSize/pocketSizeIn flood reached. */
+  private lastPocket = 0;
+
+  /**
+   * pocketSize over any board state (such as a what-if copy with a planned
+   * shot drawn in). When the pocket fits within `limit`, every one of its
+   * cells is tagged, so inLastPocket() can ask who else shares it.
+   */
+  pocketSizeIn(state: Uint8Array, start: number, limit: number): number {
+    const { queue, tag } = this;
     if (start < 0 || state[start] !== EMPTY) return 0;
     const g = this.nextGen();
+    this.lastPocket = g;
     tag[start] = g;
     queue[0] = start;
     let qh = 0;
@@ -399,6 +454,7 @@ export class Grid {
       const delay = 0.04 + Math.pow(d, 0.88) * REVEAL_PER_CELL;
       state[i] = SOLID;
       this.color[i] = colorIdx;
+      this.layer[i] = layerOf(this.strokes);
       this.revealAt[i] = t + delay;
       this.flashAt[i] = t + delay;
       if (delay > maxReveal) maxReveal = delay;
@@ -414,6 +470,7 @@ export class Grid {
   fillAll(t: number, fallbackColor: number): number {
     const { state, queue, dist, color } = this;
     const g = this.nextGen();
+    const top = layerOf(++this.strokes); // the clearing flood pours over everything
     let qt = 0;
     for (let i = 0; i < this.n; i++) {
       if (state[i] === SOLID && color[i] !== 0 && this.hasEmptyNeighbour(i)) {
@@ -460,6 +517,7 @@ export class Grid {
       const i = queue[k];
       if (state[i] !== EMPTY) continue;
       state[i] = SOLID;
+      this.layer[i] = top;
       const delay = 0.05 + Math.pow(this.cost[i] * scale, 0.9) * REVEAL_PER_CELL * 1.2;
       this.revealAt[i] = t + delay;
       this.flashAt[i] = t + delay;
@@ -609,11 +667,12 @@ export class Grid {
 
   /**
    * Pack the grid into two RGBA8 textures for the territory shader.
-   * field: R = solid coverage, G = wet ink, B = fresh flash
-   * color: premultiplied palette colour (A = has colour)
+   * field: R = solid coverage, G = wet ink, B = fresh flash,
+   *        A = how far this cell's ink has crept and dripped (0..1 over DRIP_SECONDS)
+   * color: palette colour, A = paint layer (0 = no colour, 1..254 = stroke order)
    */
   pack(t: number, field: Uint8Array, col: Uint8Array) {
-    const { state, revealAt, wetAt, fadeAt, flashAt, eatenAt, color } = this;
+    const { state, revealAt, wetAt, fadeAt, flashAt, eatenAt, color, layer } = this;
     for (let i = 0, o = 0; i < this.n; i++, o += 4) {
       const s = state[i];
       let solid = 0;
@@ -644,13 +703,20 @@ export class Grid {
       field[o] = (solid * 255) | 0;
       field[o + 1] = (wet * 255) | 0;
       field[o + 2] = (flash * 255) | 0;
-      field[o + 3] = 255;
+      let drip = 0;
+      if (s === SOLID) {
+        // creep from when the ink actually landed (a sealed ribbon is revealed early, but flashes on landing)
+        const age = t - Math.max(revealAt[i], flashAt[i]);
+        drip = age <= 0 ? 0 : age >= DRIP_SECONDS ? 1 : age / DRIP_SECONDS;
+      }
+      field[o + 3] = (drip * 255) | 0;
       if (solid > 0 || wet > 0) {
         const c = PALETTE[color[i]];
         col[o] = (c[0] * 255) | 0;
         col[o + 1] = (c[1] * 255) | 0;
         col[o + 2] = (c[2] * 255) | 0;
-        col[o + 3] = 255;
+        // 255 marks the frame (never stained); other ink without a stroke is the oldest layer
+        col[o + 3] = this.isBorder(i) ? 255 : layer[i] || 1;
       } else {
         col[o] = col[o + 1] = col[o + 2] = col[o + 3] = 0;
       }

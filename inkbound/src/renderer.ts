@@ -140,11 +140,31 @@ export class Renderer {
   private shakeScale = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.25 : 1;
   private aimPts: number[] = [];
   private aimMarks: number[] = [];
+  /** Aim angle the guide is drawn at: eases after the real one, like a brush catching up. */
+  private aimShown = NaN;
+  private aimT = 0;
+  /** Where the guide's landing blot sits, and when it last re-formed. */
+  private blotX = 0;
+  private blotY = 0;
+  private blotBorn = -10;
   /** Power orbs the aim guide passes through this frame. */
   private aimOrbs = new Set<object>();
   private rippleData = new Float32Array(32);
   private wispData = new Float32Array(30);
   private charge = 0; // launcher channel fill, 0..1
+  // turret body motion: an underdamped lean that wobbles when it starts or
+  // stops sliding, and a stiffer squash that a shot or a jolt pumps
+  private motionT = 0;
+  private mPrevX = NaN;
+  private mPrevY = 0;
+  private mPrevV = 0;
+  private lean = 0;
+  private leanV = 0;
+  private squash = 0;
+  private squashV = 0;
+  private lastFiredAt = NaN;
+  /** Dust kicked up at the turret's base: kind 0 = scuff, 1 = shot thump. */
+  private puffs: { x: number; y: number; t0: number; dx: number; dy: number; kind: number }[] = [];
   private lastT = 0;
 
   constructor(readonly canvas: HTMLCanvasElement) {
@@ -377,6 +397,229 @@ export class Renderer {
     this.push(x, y, size, K_GLOW, c[0], c[1], c[2], a, 1, 0, 0, 1);
   }
 
+  private drawSprites(sx: number, sy: number, ox: number, oy: number, t: number) {
+    if (this.count === 0) return;
+    const gl = this.gl;
+    gl.useProgram(this.sprite.p);
+    gl.uniform2f(this.sprite.u.uScale, sx, sy);
+    gl.uniform2f(this.sprite.u.uOffset, ox, oy);
+    gl.uniform1f(this.sprite.u.uTime, t);
+    gl.uniform1f(this.sprite.u.uLight, currentTheme() === 'light' ? 1 : 0);
+    gl.bindVertexArray(this.spriteVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.inst, 0, this.count * FLOATS);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
+  }
+
+  /**
+   * Stains left where splash droplets landed: a faint blot with a slightly
+   * darker dried rim and a couple of specks flung ahead. Kept quiet on purpose,
+   * and they fade further over half a minute.
+   */
+  private buildStains(game: Game, t: number) {
+    const paper = currentTheme() === 'light';
+    for (const s of game.stains) {
+      const age = t - s.t;
+      if (age < 0) continue;
+      const k = clamp(age / 0.12, 0, 1);
+      const grow = 1 - (1 - k) * (1 - k);
+      const a = (paper ? 0.26 : 0.16) * (1 - 0.45 * clamp(age / 30, 0, 1));
+      const c = PALETTE[s.color];
+      const r = s.r * grow;
+      this.push(s.x, s.y, r, K_DOT, c[0], c[1], c[2], a, 1, 0, 0, 0);
+      this.push(s.x, s.y, r, K_RING, c[0], c[1], c[2], a * 0.8, 1, 0, 0, 0, 0.25);
+      for (let j = 0; j < 2; j++) {
+        const h = (s.seed * (7.13 + j * 3.37)) % 1;
+        const along = s.r * (1.5 + j * 1.1 + h * 0.8);
+        const side = (h - 0.5) * s.r * 0.9;
+        const x = s.x + s.dx * along - s.dy * side;
+        const y = s.y + s.dy * along + s.dx * side;
+        this.push(x, y, s.r * (0.3 - j * 0.08) * grow, K_DOT, c[0], c[1], c[2], a, 1, 0, 0, 0);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ turret motion
+
+  /**
+   * Feel the launcher's slide and shots as body motion. Acceleration along the
+   * wall leans the dome against the move (it lags when starting, tips forward
+   * and wobbles to rest when stopping); every jolt and shot squashes it into
+   * the wall. Visual only: the barrel keeps the true aim.
+   */
+  private turretMotion(L: Game['launcher'], lx: number, ly: number, t: number) {
+    const dt = clamp(t - this.motionT, 0, 0.05);
+    this.motionT = t;
+    const tx = -L.ny;
+    const ty = L.nx;
+    if (Number.isNaN(this.lastFiredAt)) this.lastFiredAt = L.firedAt;
+    if (dt <= 0) return;
+    let v = 0;
+    if (Number.isFinite(this.mPrevX)) {
+      const mx = lx - this.mPrevX;
+      const my = ly - this.mPrevY;
+      if (mx * mx + my * my < 80 * 80) v = (mx * tx + my * ty) / dt; // a teleport is not a move
+    }
+    this.mPrevX = lx;
+    this.mPrevY = ly;
+    const dv = v - this.mPrevV;
+    this.mPrevV = v;
+    const kick = Math.tanh(dv / 350);
+    if (Math.abs(kick) > 0.02) {
+      this.leanV -= 2.7 * kick;
+      this.squashV -= 2.2 * Math.abs(kick);
+      const last = this.puffs.length ? this.puffs[this.puffs.length - 1].t0 : -1;
+      if (Math.abs(kick) > 0.18 && t - last > 0.15) {
+        const s = -Math.sign(dv); // dust flies against the change: behind on a start, ahead on a stop
+        this.puffs.push({ x: lx, y: ly, t0: t, dx: s * tx, dy: s * ty, kind: 0 });
+      }
+    }
+    if (L.firedAt !== this.lastFiredAt) {
+      this.lastFiredAt = L.firedAt;
+      this.squashV -= 10;
+      this.puffs.push({ x: lx, y: ly, t0: t, dx: tx, dy: ty, kind: 1 });
+    }
+    // semi-implicit springs: stable at the 0.05 s frames the debug stepper uses
+    const k1 = 170;
+    this.leanV += (-k1 * this.lean - 2 * 0.3 * Math.sqrt(k1) * this.leanV) * dt;
+    this.lean = clamp(this.lean + this.leanV * dt, -0.35, 0.35);
+    const k2 = 420;
+    this.squashV += (-k2 * this.squash - 2 * 0.35 * Math.sqrt(k2) * this.squashV) * dt;
+    this.squash = clamp(this.squash + this.squashV * dt, -0.6, 0.6);
+  }
+
+  /** Dust puffs from slides and the ring of a shot's thump, drawn at the wall. */
+  private drawPuffs(L: Game['launcher'], cur: readonly number[], t: number) {
+    const dust = this.paper ? [0.5, 0.48, 0.46] : [0.5, 0.56, 0.75];
+    const nx = L.nx;
+    const ny = L.ny;
+    let keep = 0;
+    for (const p of this.puffs) {
+      const age = t - p.t0;
+      if (age < 0 || age > 0.5) continue;
+      this.puffs[keep++] = p;
+      const e = age / 0.5;
+      const out = 1 - Math.pow(1 - e, 3);
+      const fade = (1 - e) * (1 - e);
+      const bx = p.x - nx * 10; // the base sits a little into the wall
+      const by = p.y - ny * 10;
+      if (p.kind === 1) {
+        this.push(bx + nx * 4, by + ny * 4, 14 + 26 * out, K_RING, cur[0] * 1.3, cur[1] * 1.3, cur[2] * 1.3, 0.6 * fade, 1, 0, 0, 1, 0.12);
+      }
+      const sides = p.kind === 1 ? [-1, 1] : [1];
+      for (const sd of sides) {
+        for (let i = 0; i < 3; i++) {
+          const along = (TURRET_R * 0.7 + 26 * out * (0.6 + i * 0.35)) * sd;
+          const up = (3 + 10 * out * (0.5 + i * 0.4)) * (i === 1 ? 1.4 : 1);
+          const x = bx + p.dx * along + nx * up;
+          const y = by + p.dy * along + ny * up;
+          this.push(x, y, (4.5 - i * 0.8) * (1 - 0.5 * e) + 1.5 * out, K_DOT, dust[0], dust[1], dust[2], 0.55 * fade, 1, 0, 0, 1);
+        }
+      }
+    }
+    this.puffs.length = keep;
+  }
+
+  // ------------------------------------------------------------ aim guide
+
+  /**
+   * Predict the shot along an eased copy of the aim angle, so the guide trails
+   * the pointer like a brush catching up instead of snapping to every jitter.
+   * The lag is ~40 ms (90% caught up in ~90 ms), so the guide settles before a shot lands.
+   */
+  private predictEased(game: Game, t: number) {
+    const L = game.launcher;
+    const dt = clamp(t - this.aimT, 0, 0.1);
+    this.aimT = t;
+    if (!Number.isFinite(this.aimShown)) {
+      this.aimShown = L.angle;
+    } else {
+      let d = L.angle - this.aimShown;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      this.aimShown += Math.abs(d) < 1e-4 ? d : d * (1 - Math.exp(-dt * 26));
+    }
+    const real = L.angle;
+    L.angle = this.aimShown;
+    game.predict(this.aimPts, this.aimMarks);
+    L.angle = real;
+  }
+
+  /** The path as a trickle of ink: uneven beads that flow forward and meander a little. */
+  private drawAimTrail(pts: number[], cur: readonly number[], t: number) {
+    const SP = 16; // Game.predict's sample spacing
+    const flow = (t * 46) % SP;
+    const r = cur[0] * 1.5;
+    const g = cur[1] * 1.5;
+    const b = cur[2] * 1.5;
+    for (let i = 0; i + 5 < pts.length; i += 3) {
+      const ax = pts[i];
+      const ay = pts[i + 1];
+      const sx = pts[i + 3] - ax;
+      const sy = pts[i + 4] - ay;
+      const len = Math.hypot(sx, sy) || 1;
+      const k = flow / SP;
+      const d = pts[i + 2] + flow;
+      // a gentle sideways meander that grows with distance from the muzzle
+      const amp = Math.min(2.6, d / 260);
+      const w = Math.sin(d * 0.021 - t * 2.1) * 0.6 + Math.sin(d * 0.053 + t * 1.3 + 1.7) * 0.4;
+      const x = ax + sx * k - (sy / len) * amp * w;
+      const y = ay + sy * k + (sx / len) * amp * w;
+      // surface tension: the trickle gathers into uneven beads that travel along it
+      const bead = 0.5 + 0.5 * (Math.sin(d * 0.09 - t * 3.2) * 0.55 + Math.sin(d * 0.031 + t * 1.1 + 0.6) * 0.45);
+      const fade = clamp(1.15 - d / 2400, 0.3, 1);
+      const swell = clamp(d / 40, 0.15, 1); // beads swell out of the muzzle
+      const size = (2.3 + bead * 2.5) * swell * (0.75 + 0.25 * fade);
+      this.push(x, y, size, K_DOT, r, g, b, (0.7 + 0.3 * bead) * fade, 1, 0, 0, 1);
+      if (bead > 0.92) this.glow(x, y, 11, cur, 0.28 * fade);
+    }
+  }
+
+  /** Bounce and peg hits ripple like drops on water; the landing point is a living blot. */
+  private drawAimMarks(m: number[], cur: readonly number[], t: number) {
+    let n = 0;
+    for (let i = 0; i < m.length; i += 3) {
+      const x = m[i];
+      const y = m[i + 1];
+      const kind = m[i + 2];
+      if (kind === 2) {
+        this.drawBlot(x, y, cur, t);
+        continue;
+      }
+      const wall = kind === 1;
+      for (let j = 0; j < 2; j++) {
+        const ph = (t * 0.85 + n * 0.37 + j * 0.5) % 1;
+        const rad = (wall ? 5 : 4) + ph * (wall ? 20 : 12);
+        const a = (1 - ph) * (wall ? 0.95 : 0.6);
+        this.push(x, y, rad, K_RING, cur[0] * 1.4, cur[1] * 1.4, cur[2] * 1.4, a, 1, 0, 0, 1, 0.2 + 0.14 * (1 - ph));
+      }
+      this.push(x, y, wall ? 3.4 : 2.6, K_DOT, cur[0] * 1.5, cur[1] * 1.5, cur[2] * 1.5, 0.9, 1, 0, 0, 1);
+      n++;
+    }
+  }
+
+  /** Where the ink will land: a core blot with satellite droplets that creep and breathe. */
+  private drawBlot(x: number, y: number, cur: readonly number[], t: number) {
+    // a big jump (the aim swung onto another wall) re-forms the splat
+    if (Math.hypot(x - this.blotX, y - this.blotY) > 40 && t - this.blotBorn > 0.2) this.blotBorn = t;
+    this.blotX = x;
+    this.blotY = y;
+    const k = clamp((t - this.blotBorn) / 0.3, 0, 1);
+    const pop = k < 1 ? 1 - Math.pow(1 - k, 3) * Math.cos(k * 7) : 1; // elastic re-form
+    const breathe = 1 + 0.06 * Math.sin(t * 2.4) + 0.04 * Math.sin(t * 3.7 + 1.3);
+    const r = cur[0] * 1.5;
+    const g = cur[1] * 1.5;
+    const b = cur[2] * 1.5;
+    this.push(x, y, 9 * pop * breathe, K_DOT, r, g, b, 0.95, 1, 0, 0, 1);
+    for (let j = 0; j < 7; j++) {
+      const ang = j * 1.45 + 0.35 * Math.sin(t * 0.6 + j * 2.1);
+      const rad = (12 + 3.5 * Math.sin(t * 1.1 + j * 1.9)) * pop;
+      const s = (2.2 + 1.8 * (0.5 + 0.5 * Math.sin(t * 1.5 + j * 2.7))) * pop;
+      this.push(x + Math.cos(ang) * rad, y + Math.sin(ang) * rad, s, K_DOT, r, g, b, 0.85, 1, 0, 0, 1);
+    }
+    this.push(x, y, (18 + 2 * Math.sin(t * 2.4)) * pop, K_RING, cur[0] * 1.2, cur[1] * 1.2, cur[2] * 1.2, 0.45, 1, 0, 0, 1, 0.12);
+    this.glow(x, y, 30 * pop, cur, 0.45);
+  }
+
   /**
    * A wisp's face, front-on: two eyes side by side whose pupils look where
    * it's heading (a hunter's heading is its chase, so it glares at the ink).
@@ -479,9 +722,16 @@ export class Renderer {
     gl.bindVertexArray(this.triVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-    // territory
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    // splash stains sit on the page under the territory, so new ink covers them
+    if (game.stains.length > 0) {
+      this.count = 0;
+      this.buildStains(game, t);
+      this.drawSprites(sx, sy, ox, oy, t);
+    }
+
+    // territory
     gl.useProgram(this.terrain.p);
     gl.uniform2f(this.terrain.u.uScale, sx, sy);
     gl.uniform2f(this.terrain.u.uOffset, ox, oy);
@@ -508,17 +758,7 @@ export class Renderer {
     // sprites
     this.count = 0;
     this.buildSprites(game, alpha, t);
-    if (this.count > 0) {
-      gl.useProgram(this.sprite.p);
-      gl.uniform2f(this.sprite.u.uScale, sx, sy);
-      gl.uniform2f(this.sprite.u.uOffset, ox, oy);
-      gl.uniform1f(this.sprite.u.uTime, t);
-      gl.uniform1f(this.sprite.u.uLight, currentTheme() === 'light' ? 1 : 0);
-      gl.bindVertexArray(this.spriteVao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.instBuf);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.inst, 0, this.count * FLOATS);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
-    }
+    this.drawSprites(sx, sy, ox, oy, t);
     gl.disable(gl.BLEND);
 
     // ---- bloom
@@ -589,7 +829,7 @@ export class Renderer {
 
     // ---- aiming guide
     if (playing && !game.shot && !game.wipe && game.phase === 'playing') {
-      game.predict(this.aimPts, this.aimMarks);
+      this.predictEased(game, t);
       const pts = this.aimPts;
       // power orbs on the path: the shot will collect them, so ring them
       const reach = ORB_RADIUS + SHOT_RADIUS + 4;
@@ -602,37 +842,10 @@ export class Renderer {
           }
         }
       }
-      for (let i = 0; i < pts.length; i += 3) {
-        const d = pts[i + 2];
-        const fade = clamp(1.15 - d / 2400, 0.3, 1);
-        const pulse = 0.5 + 0.5 * Math.sin((d - t * 300) * 0.045);
-        this.push(
-          pts[i],
-          pts[i + 1],
-          2.6 + pulse * 1.2,
-          K_DOT,
-          cur[0] * 1.5,
-          cur[1] * 1.5,
-          cur[2] * 1.5,
-          (0.75 + 0.5 * pulse) * fade,
-          1,
-          0,
-          0,
-          1,
-        );
-        if (pulse > 0.85) this.glow(pts[i], pts[i + 1], 12, cur, 0.35 * fade);
-      }
-      const m = this.aimMarks;
-      for (let i = 0; i < m.length; i += 3) {
-        const kind = m[i + 2];
-        if (kind === 2) {
-          const p = 0.5 + 0.5 * Math.sin(t * 6);
-          this.push(m[i], m[i + 1], 11 + p * 3, K_RING, cur[0], cur[1], cur[2], 0.9, 1, 0, 0, 1, 0.22);
-          this.glow(m[i], m[i + 1], 26, cur, 0.5);
-        } else if (kind === 1) {
-          this.push(m[i], m[i + 1], 7, K_RING, 1, 1, 1, 0.55, 1, 0, 0, 1, 0.3);
-        }
-      }
+      this.drawAimTrail(pts, cur, t);
+      this.drawAimMarks(this.aimMarks, cur, t);
+    } else {
+      this.aimShown = NaN; // next time the guide appears it starts on the real aim
     }
 
     // ---- pegs
@@ -812,6 +1025,14 @@ export class Renderer {
       }
     }
 
+    // ---- splash droplets in the air: bigger and lifted the higher they are, over a faint shadow
+    for (const d of game.drops) {
+      const c = PALETTE[d.color];
+      const lift = d.z / 60;
+      if (this.paper) this.push(d.x + 2, d.y + 2, d.size * 0.9, K_DOT, 0.3, 0.3, 0.32, 0.18 / (1 + lift), 1, 0, 0, 0);
+      this.push(d.x, d.y - d.z * 0.35, d.size * (1 + 0.35 * lift), K_DOT, c[0] * 1.2, c[1] * 1.2, c[2] * 1.2, 0.9, 1, 0, 0, 1);
+    }
+
     // ---- wisps
     // the colour that can pop wisps right now: the shot in flight, or the loaded ink
     const popColor = game.shot ? game.shot.color : game.phase === 'playing' ? game.queue[0] : -1;
@@ -860,8 +1081,23 @@ export class Renderer {
       const wob = w.kind === 'hunter' ? 1.8 : w.kind === 'eater' ? 0.6 : 1;
       // a small, faint glow only: a big one blurred the face and merged nearby wisps
       this.glow(x, y, s * 1.5, tint, 0.08 + w.hot * 0.5 + sealed * 0.6);
-      // a pulsing ring marks wisps the current ink can pop
-      if (w.color === popColor && w.popAt < 0 && b >= 1) {
+      // the shot as aimed would pop this wisp: lock on with a bolder, quicker
+      // ring and four ticks that close in and turn, so it reads as "fire now"
+      if (game.popPreview.includes(w) && b >= 1) {
+        const p = 0.5 + 0.5 * Math.sin(t * 9 + w.seed);
+        const R = w.r * (2.05 + 0.18 * p);
+        this.push(x, y, R, K_RING, core[0] * 1.6, core[1] * 1.6, core[2] * 1.6, 0.95, 1, 0, 0, 1, 0.3);
+        const spin = t * 1.6 + w.seed;
+        for (let k = 0; k < 4; k++) {
+          const a = spin + (k * Math.PI) / 2;
+          const ca = Math.cos(a);
+          const sa = Math.sin(a);
+          const d = R + w.r * (0.55 + 0.35 * (1 - p));
+          this.push(x + ca * d, y + sa * d, w.r * 0.2, K_DROP, core[0] * 1.4, core[1] * 1.4, core[2] * 1.4, 1, ca, sa, 1.4);
+        }
+        this.glow(x, y, R * 2.2, core, 0.25 + 0.2 * p);
+      } else if (w.color === popColor && w.popAt < 0 && b >= 1) {
+        // a pulsing ring marks wisps the current ink can pop
         const pulse = 0.5 + 0.5 * Math.sin(t * 5 + w.seed);
         this.push(
           x,
@@ -898,11 +1134,17 @@ export class Renderer {
     }
 
     // ---- launcher: turret dome, twin-rail barrel, glass hub, loaded round
-    const lx = L.px + (L.x - L.px) * alpha;
-    const ly = L.py + (L.y - L.py) * alpha;
+    const lx0 = L.px + (L.x - L.px) * alpha;
+    const ly0 = L.py + (L.y - L.py) * alpha;
+    this.turretMotion(L, lx0, ly0, t);
+    // a squash presses the whole turret into the wall; the lean tilts the dome
+    const lx = lx0 + L.nx * this.squash * 12;
+    const ly = ly0 + L.ny * this.squash * 12;
+    const lc = Math.cos(this.lean);
+    const ls = Math.sin(this.lean);
     // the turret's local "down" points out through the wall it sits on
-    const tx = -L.ny;
-    const ty = L.nx;
+    const tx = -L.ny * lc - L.nx * ls;
+    const ty = -L.ny * ls + L.nx * lc;
     const dx = Math.cos(L.angle);
     const dy = Math.sin(L.angle);
     const rec = clamp(L.recoil * 0.6, -9, 4);
@@ -915,8 +1157,9 @@ export class Renderer {
     const ink = hard ? GOLD : cur;
     const fired = t - L.firedAt;
 
+    this.drawPuffs(L, cur, t);
     this.glow(lx + L.nx * 6, ly + L.ny * 6, 80, cur, 0.05 + 0.08 * charge);
-    this.push(lx, ly, TURRET_R, K_TURRET, cur[0], cur[1], cur[2], 1, tx, ty, 0, 0, charge);
+    this.push(lx, ly, TURRET_R * (1 + 0.22 * this.squash), K_TURRET, cur[0], cur[1], cur[2], 1, tx, ty, 0, 0, charge);
     const half = GUN_W * GUN_L; // barrel half length in world units
     const reach = half * 0.78 + rec; // barrel centre, from the pivot
     const bx = lx + dx * reach;

@@ -168,6 +168,71 @@ vec3 paint(vec2 c){
   return s.rgb / max(s.a, 1e-3);
 }
 
+/**
+ * Ink colour at cell-space point c, painted in stroke order: colour alpha
+ * holds each cell's paint layer, and a newer neighbour's ink stains a ragged
+ * margin over older ink and runs down over it in a few drips. Picking one
+ * colour (instead of blurring neighbours together) keeps seams crisp and free
+ * of muddy in-between hues. rim = how close c is to the edge of a newer stain.
+ */
+vec3 inkAt(vec2 c, out float rim) {
+  rim = 0.0;
+  ivec2 g = ivec2(floor(c));
+  ivec2 hi = ivec2(uGrid) - 1;
+  vec4 own = texelFetch(uColor, clamp(g, ivec2(0), hi), 0);
+  if (own.a < 0.5 / 255.0) return paint(c); // the soft fringe beside open paper
+  if (own.a > 254.5 / 255.0) return own.rgb; // the frame never takes a stain
+  float aa = max(fwidth(c.x), fwidth(c.y)) * 0.8;
+  float rag = (noise(c * 0.42) - 0.5) + 0.35 * (noise(c * 1.1 + 5.3) - 0.5); // one soft, blobby edge texture
+  float wob = noise(c * vec2(1.3, 0.35)) - 0.5;
+  float bestL = own.a;
+  vec3 top = own.rgb;
+  float cov = 0.0;
+  for (int dy = -5; dy <= 1; dy++) {
+    for (int dx = -1; dx <= 1; dx++) {
+      if (dx == 0 && dy == 0) continue;
+      ivec2 q = g + ivec2(dx, dy);
+      if (q.x < 0 || q.y < 0 || q.x > hi.x || q.y > hi.y) continue;
+      vec4 nb = texelFetch(uColor, q, 0);
+      if (nb.a <= bestL + 0.25 / 255.0 || nb.a > 254.5 / 255.0) continue; // only newer ink spreads over older
+      vec2 dd = c - (vec2(q) + 0.5);
+      // how long this ink has been creeping, 0..1 over DRIP_SECONDS
+      float age = texelFetch(uField, q, 0).a;
+      // a ragged margin around the newer cell, about 0.1..1 cells deep, that
+      // seeps out over the first couple of seconds
+      float h = hash(vec2(q) * 0.731 + 3.17);
+      float seep = 1.0 - pow(1.0 - clamp(age * 4.5, 0.0, 1.0), 2.0);
+      float reach = (0.5 + 0.12 * (h - 0.5) + 0.75 * rag) * mix(0.35, 1.0, seep);
+      float a = 0.0;
+      if (dy >= -1) a = 1.0 - smoothstep(reach - aa, reach + aa, length(max(abs(dd) - 0.5, 0.0)));
+      // drips: some newer cells above run down over the old ink in thin fingers
+      float hd = hash(vec2(q) * 1.913 + 7.7);
+      // about one cell in eight drips. Each drip waits a moment, then runs at
+      // its own pace: quick at first, slowing to a creep as the ink thins
+      float run = clamp((age - 0.04 - 0.1 * hash(vec2(q) * 2.71 + 1.3)) * (0.8 + 0.5 * hd), 0.0, 1.0);
+      float len = smoothstep(0.8, 0.97, hd) * 5.0 * (1.0 - pow(1.0 - run, 2.6));
+      float below = dd.y - 0.5;
+      if (len > 0.0 && below > 0.0) {
+        float k = clamp(below / len, 0.0, 1.0);
+        float w = mix(0.42, 0.2, k) + 0.2 * smoothstep(0.7, 1.0, k); // tapers, then a bead at the tip
+        float side = abs(dd.x + wob * 0.35);
+        float drip = (1.0 - smoothstep(w - aa, w + aa, side)) * (1.0 - smoothstep(len - aa, len + aa, below));
+        a = max(a, drip);
+      }
+      if (a > 0.01) {
+        bestL = nb.a;
+        top = nb.rgb;
+        cov = a;
+        rim = a * (1.0 - smoothstep(0.0, 0.45, (reach - length(max(abs(dd) - 0.5, 0.0))))) ;
+      }
+    }
+  }
+  vec3 m = mix(own.rgb, top, cov);
+  // keep the density through the anti-aliased step, so no pale line opens up
+  float want = mix(max(own.r, max(own.g, own.b)), max(top.r, max(top.g, top.b)), cov);
+  return m * want / max(max(m.r, max(m.g, m.b)), 1e-3);
+}
+
 void main(){
   float rg;
   vec2 disp = rippleDisp(vWorld, rg);
@@ -187,7 +252,8 @@ void main(){
   vec3 Fy = fld(cw + vec2(0.0, e));
   vec2 gS = vec2(Fx.r - F.r, Fy.r - F.r) / e;
   vec2 gW = vec2(Fx.g - F.g, Fy.g - F.g) / e;
-  vec3 base = paint(cw);
+  float stainRim;
+  vec3 base = inkAt(cw, stainRim);
 
   vec3 L = normalize(vec3(-0.45, -0.6, 0.66));
 
@@ -212,6 +278,7 @@ void main(){
     float gran = 0.9 + 0.2 * noise(c * 1.3) + 0.08 * (marb - 0.5);
     // dried ink settles a shade lighter than wet ink, so a fresh stroke reads darker and glossier
     col = base * 0.6 * gran * mix(1.6, 1.0, edge);
+    col *= 1.0 + 0.45 * stainRim; // pigment pools at the edge of a newer stain
     col += base * F.b * 0.7;
   }
   vec4 outc = vec4(col * mS, mS);
@@ -361,10 +428,27 @@ void main(){
     float dif = max(dot(n, L), 0.0);
     float spe = pow(max(dot(reflect(-L, n), vec3(0.0, 0.0, 1.0)), 0.0), 40.0);
     float rim = pow(1.0 - z, 3.0);
-    vec3 c = uLight > 0.5 ? rgb * (0.55 + 0.25 * dif) + rgb * rim * 0.9 : rgb * (0.25 + 0.7 * dif) + vec3(spe) * 0.9 + rgb * rim * 0.9;
-    c += vec3(0.9, 0.95, 1.0) * vParam.x * 1.4; // hit flash
-    // inner ring detail
-    c += rgb * 0.6 * smoothstep(0.08, 0.0, abs(d - 0.55)) * (0.4 + vParam.x);
+    vec3 c;
+    if (uLight > 0.5) {
+      // On paper brightness prints as graphite, so detail is drawn as more or
+      // less ink: a pencil-shaded sphere with hatching on its shadow side, a
+      // bare-paper highlight, a pale turned groove and a firm outline. Values
+      // stay in the range where ink density still changes visibly.
+      float shade = 1.0 - dif;
+      float hatch = smoothstep(0.42, 0.58, fract((vLocal.x - vLocal.y) * 4.2)) * smoothstep(0.3, 0.8, shade);
+      float ink = 0.5 + 0.55 * shade + 0.38 * hatch;
+      ink += smoothstep(0.8, 0.97, d) * 0.9; // outline
+      ink *= 1.0 - 0.7 * smoothstep(0.075, 0.0, abs(d - 0.55)) * (1.0 - vParam.x); // groove
+      vec2 hp = vLocal - vec2(-0.32, -0.36);
+      ink *= 1.0 - 0.88 * exp(-dot(hp, hp) * 16.0); // highlight: the paper shows through
+      c = rgb * 1.5 * ink;
+      c += rgb * vParam.x * 1.2; // a struck peg darkens for a moment
+    } else {
+      c = rgb * (0.25 + 0.7 * dif) + vec3(spe) * 0.9 + rgb * rim * 0.9;
+      c += vec3(0.9, 0.95, 1.0) * vParam.x * 1.4; // hit flash
+      // inner ring detail
+      c += rgb * 0.6 * smoothstep(0.08, 0.0, abs(d - 0.55)) * (0.4 + vParam.x);
+    }
     // drop shadow outside the disc
     float sh = (1.0 - smoothstep(0.9, 1.3, length(vLocal - vec2(0.12, 0.18)))) * (1.0 - m) * 0.45;
     o = vec4(c * m, m + sh * (1.0 - m));
@@ -552,6 +636,17 @@ void main(){
     float hub = smoothstep(0.1, 0.0, abs(length(q) - 0.62));
     c = mix(c, vec3(0.85, 0.85, 1.0), hub * 0.7);
     c += vec3(0.9, 0.85, 1.0) * vParam.x * 1.2;
+    if (uLight > 0.5) {
+      // graphite bar drawn in ink terms: shaded long edges, a bare-paper
+      // highlight streak, a pale scored channel, dark riveted ends and hub
+      float ink = 0.6 + 0.65 * smoothstep(0.5, 1.0, abs(yy));
+      ink *= 1.0 - 0.65 * exp(-pow((yy + 0.45) / 0.18, 2.0));
+      ink *= 1.0 - 0.5 * core;
+      ink = mix(ink, 1.5, nodes);
+      ink *= 1.0 - 0.7 * smoothstep(0.2, 0.05, length(vec2(abs(q.x) - vStretch, q.y)));
+      ink *= 1.0 - 0.55 * hub;
+      c = rgb * (1.1 * ink + vParam.x * 0.8);
+    }
     float sh = (1.0 - smoothstep(0.0, 0.45, length(q + vec2(0.0, -0.25) - pa) - 1.0)) * (1.0 - m) * 0.4;
     o = vec4(c * m, m + sh * (1.0 - m));
     return;
@@ -660,7 +755,10 @@ void main(){
     paper *= 1.0 - 0.035 * fib - 0.025 * mot;
     vec2 lv = vUv - 0.5;
     paper *= 1.0 - 0.1 * pow(length(lv) * 1.35, 2.6);
-    vec3 col = paper * (1.0 - amt * (1.0 - hue * uInkDepth));
+    // neutral greys (graphite obstacles) print deeper than coloured inks, so they hold their own on paper
+    float sat = 1.0 - min(min(hue.r, hue.g), hue.b);
+    float depth = mix(uInkDepth * 0.62, uInkDepth, smoothstep(0.05, 0.3, sat));
+    vec3 col = paper * (1.0 - amt * (1.0 - hue * depth));
     col = mix(col, col * vec3(0.9, 0.97, 1.04), uFreeze);
     o = vec4(col, 1.0);
     return;

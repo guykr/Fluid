@@ -241,6 +241,14 @@ export class Game {
   private orbTimer = 0;
   shot: Shot | null = null;
   ripples: Ripple[] = [];
+  /** Splash droplets in the air: they arc out of a splashed ribbon and fall onto the page. */
+  drops: { x: number; y: number; vx: number; vy: number; z: number; vz: number; size: number; color: number }[] = [];
+  /** Wisps the shot as aimed would pop if it landed now (refreshed a few times a second). */
+  popPreview: Wisp[] = [];
+  private previewState = new Uint8Array(this.grid.n);
+  private previewAt = -1;
+  /** Faint stains those droplets leave on the page. Cosmetic: ink laid later simply covers them. */
+  stains: { x: number; y: number; r: number; color: number; t: number; dx: number; dy: number; seed: number }[] = [];
   events: GameEvent[] = [];
 
   phase: Phase = 'title';
@@ -404,6 +412,8 @@ export class Game {
     this.grid.reset();
     this.shot = null;
     this.particles.clear();
+    this.drops.length = 0;
+    this.stains.length = 0;
     this.stats = { shots: 0, captured: 0, best: 0, breaks: 0 };
     this.pegs = [];
     this.wisps = [];
@@ -816,6 +826,8 @@ export class Game {
     this.updatePegs(dt);
     this.updateOrbs(dt);
     this.particles.update(dt);
+    this.updateDrops(dt);
+    this.updatePopPreview();
     this.trauma = Math.max(0, this.trauma - dt * 1.4);
     for (let i = this.ripples.length - 1; i >= 0; i--) if (t - this.ripples[i].t0 > 1.8) this.ripples.splice(i, 1);
 
@@ -1322,6 +1334,16 @@ export class Game {
     }
     if (s) this.particles.burst(s.x, s.y, 30, 420, 0.6, 4, c, P_GLOW);
     this.particles.burst(w.x, w.y, 24, 300, 0.6, 4, [1, 1, 1], P_GLOW);
+    // a few heavier droplets fly up out of the splash and fall back onto the page
+    if (cells.length > 0) {
+      const n = Math.min(7, Math.max(3, Math.ceil(cells.length / 10)));
+      for (let k = 0; k < n; k++) {
+        const [x, y] = this.grid.cellCenter(cells[(Math.random() * cells.length) | 0]);
+        const a = rand(0, Math.PI * 2);
+        const sp = rand(30, 140);
+        this.drops.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, z: 0, vz: rand(70, 160), size: rand(2, 3.6), color });
+      }
+    }
     w.hot = 1;
     w.defV -= 6;
     this.ripples.push({ x: w.x, y: w.y, t0: this.t, amp: 1 });
@@ -1338,6 +1360,37 @@ export class Game {
         this.phaseTime = 0;
       }
     }
+  }
+
+  /** Droplets arc through the air; where one lands it leaves a faint stain. */
+  private updateDrops(dt: number) {
+    const drag = Math.exp(-1.5 * dt);
+    let keep = 0;
+    for (const d of this.drops) {
+      d.x = clamp(d.x + d.vx * dt, 6, WORLD_W - 6);
+      d.y = clamp(d.y + d.vy * dt, 6, ARENA_H - 6);
+      d.vx *= drag;
+      d.vy *= drag;
+      d.vz -= 520 * dt;
+      d.z += d.vz * dt;
+      if (d.z > 0) {
+        this.drops[keep++] = d;
+        continue;
+      }
+      const sp = Math.hypot(d.vx, d.vy) || 1;
+      this.stains.push({
+        x: d.x,
+        y: d.y,
+        r: d.size * rand(1.5, 2.2),
+        color: d.color,
+        t: this.t,
+        dx: d.vx / sp,
+        dy: d.vy / sp,
+        seed: Math.random(),
+      });
+    }
+    this.drops.length = keep;
+    if (this.stains.length > 90) this.stains.splice(0, this.stains.length - 90);
   }
 
   private levelClear() {
@@ -1744,6 +1797,57 @@ export class Game {
   // ---------------------------------------------------------------- queries
 
   /** Trace the path the next shot will take, for the dotted aiming guide. */
+  /**
+   * Which wisps would the shot as aimed pop? Trace it like predict(), draw its
+   * ink into a what-if copy of the board, then apply seal()'s rule: a wisp
+   * wearing the loaded colour pops if its pocket is small enough and no other
+   * wisp holds that pocket open. Wisps keep moving while the shot flies, so
+   * this is a strong hint, not a promise.
+   */
+  private updatePopPreview() {
+    if (this.t - this.previewAt < 0.08) return;
+    this.previewAt = this.t;
+    const out = this.popPreview;
+    out.length = 0;
+    if (this.phase !== 'playing' || this.shot || this.wipe) return;
+    const color = this.queue[0];
+    if (!this.wisps.some((w) => w.popAt < 0 && w.color === color && this.t >= w.born)) return;
+    const grid = this.grid;
+    const st = this.previewState;
+    st.set(grid.state);
+    const L = this.launcher;
+    const dx = Math.cos(L.angle);
+    const dy = Math.sin(L.angle);
+    const [ox, oy] = this.launchOrigin(dx, dy);
+    const m: Mover = { x: ox, y: oy, vx: dx, vy: dy, inOpen: false, contacts: 0 };
+    const hits = [this.pegHit, this.spinHit, this.wellHit];
+    let landed = false;
+    for (let i = 0; i < 2600; i++) {
+      const r = this.moveShot(m, 2, this.bounces);
+      if (m.inOpen) grid.stampInto(st, m.x, m.y, TRAIL_STAMP);
+      if (r === END) {
+        grid.stampInto(st, m.x + m.vx * 3, m.y + m.vy * 3, TRAIL_STAMP);
+        landed = true;
+        break;
+      }
+      if (!m.inOpen && i * 2 > 1600) break;
+    }
+    [this.pegHit, this.spinHit, this.wellHit] = hits;
+    if (!landed) return;
+    const limit = Math.round(grid.interior * POP_POCKET);
+    for (const w of this.wisps) {
+      if (w.popAt >= 0 || w.color !== color || this.t < w.born) continue;
+      const i = grid.cellIndex(w.x, w.y);
+      if (i < 0 || st[i] !== EMPTY) continue; // the ribbon would run into it: a splash, not a pop
+      if (grid.pocketSizeIn(st, i, limit) > limit) continue;
+      // any wisp that isn't popping with it holds the pocket open
+      const held = this.wisps.some(
+        (o) => o !== w && o.popAt < 0 && (o.color !== color || this.t < o.born) && grid.inLastPocket(grid.cellIndex(o.x, o.y)),
+      );
+      if (!held) out.push(w);
+    }
+  }
+
   predict(out: number[], marks: number[]): number {
     out.length = 0;
     marks.length = 0;

@@ -337,3 +337,17 @@ On L3 I parked the wisps out of the way, placed one orb on a straight-up shot pa
 | Aim-guide hint                      | ✅ A ring appears around an orb when the guide's path crosses it.                      |
 
 The seal-to-claim path is covered by the fixer's unit tests; I didn't re-test it by hand.
+
+---
+
+# Aim guide: organic ink trail
+
+This change was made in this session, in `src/renderer.ts` (`predictEased`, `drawAimTrail`, `drawAimMarks` and `drawBlot`).
+
+- **Eased aim.** The guide is drawn along an eased copy of the aim angle. It catches 90% of a 0.9 rad swing in about 6 frames, so it follows like a brush without snapping to every jitter. When the guide reappears after a shot, it starts on the real aim.
+- **Trail.** Uneven ink beads flow forward along the path (surface-tension beading), meander slightly more with distance, and swell out of the muzzle.
+- **Bounces and pegs.** They send out two staggered ripples, like drops on water.
+- **Landing point.** A living blot: a breathing core, seven satellite droplets that creep slowly, and a faint wet rim. It re-forms with a small elastic pop when the landing point jumps.
+- The power-orb ring on the path is unchanged.
+
+I checked both themes at 375×812. See `qa-screens/aim-trail-light-phone.jpg` and `qa-screens/aim-trail-dark-phone.jpg`. `npm run check` passes: 89 tests.
