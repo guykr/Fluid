@@ -1,18 +1,22 @@
-import { ARENA_H, BAY_H, CELL, GH, GW, LAUNCHER_Y, MAX_BOUNCES, PALETTE, POWER_COLORS, SHOT_RADIUS, STEP, WORLD_H, WORLD_W } from './config';
+import {
+  ARENA_H,
+  BAY_H,
+  CELL,
+  GH,
+  GW,
+  LAUNCHER_Y,
+  MAX_BOUNCES,
+  PALETTE,
+  POWER_COLORS,
+  SHOT_RADIUS,
+  STEP,
+  WORLD_H,
+  WORLD_W,
+} from './config';
 import { ORB_RADIUS, type Game, type WispKind } from './game';
 import { clamp } from './math';
 import { P_GLOW } from './particles';
-import {
-  BACKGROUND_FS,
-  BLUR_FS,
-  BRIGHT_FS,
-  COMPOSITE_FS,
-  FULLSCREEN_VS,
-  SPRITE_FS,
-  SPRITE_VS,
-  TERRAIN_FS,
-  TERRAIN_VS,
-} from './shaders';
+import { BACKGROUND_FS, BLUR_FS, BRIGHT_FS, COMPOSITE_FS, FULLSCREEN_VS, SPRITE_FS, SPRITE_VS, TERRAIN_FS, TERRAIN_VS } from './shaders';
 
 const K_GLOW = 0;
 const K_BALL = 1;
@@ -488,7 +492,20 @@ export class Renderer {
         const d = pts[i + 2];
         const fade = clamp(1.15 - d / 2400, 0.3, 1);
         const pulse = 0.5 + 0.5 * Math.sin((d - t * 300) * 0.045);
-        this.push(pts[i], pts[i + 1], 2.6 + pulse * 1.2, K_DOT, cur[0] * 1.5, cur[1] * 1.5, cur[2] * 1.5, (0.75 + 0.5 * pulse) * fade, 1, 0, 0, 1);
+        this.push(
+          pts[i],
+          pts[i + 1],
+          2.6 + pulse * 1.2,
+          K_DOT,
+          cur[0] * 1.5,
+          cur[1] * 1.5,
+          cur[2] * 1.5,
+          (0.75 + 0.5 * pulse) * fade,
+          1,
+          0,
+          0,
+          1,
+        );
         if (pulse > 0.85) this.glow(pts[i], pts[i + 1], 12, cur, 0.35 * fade);
       }
       const m = this.aimMarks;

@@ -154,7 +154,26 @@ describe('hunters', () => {
 describe('drifting pegs', () => {
   it('move along their orbit and are swallowed by territory', () => {
     const { g } = setup(4);
-    g.pegs = [{ x: 150, y: 400, px: 150, py: 400, ox: 150, oy: 400, r: 12, orbitR: 40, orbitW: 1, phase: 0, flash: 0, wob: 0, wobV: 0, born: 0, absorbedAt: -1, popped: false }];
+    g.pegs = [
+      {
+        x: 150,
+        y: 400,
+        px: 150,
+        py: 400,
+        ox: 150,
+        oy: 400,
+        r: 12,
+        orbitR: 40,
+        orbitW: 1,
+        phase: 0,
+        flash: 0,
+        wob: 0,
+        wobV: 0,
+        born: 0,
+        absorbedAt: -1,
+        popped: false,
+      },
+    ];
     const p = g.pegs[0];
     run(g, 0.5);
     expect(Math.hypot(p.x - 190, p.y - 400)).toBeGreaterThan(1);
@@ -199,5 +218,3 @@ describe('late-level simulation', () => {
     expect(embedded / Math.max(1, samples)).toBeLessThan(0.002);
   });
 });
-
-

@@ -422,10 +422,22 @@ export class Grid {
       const i = queue[qh++];
       const cx = i % GW;
       const d = dist[i] + 1;
-      if (cx > 0 && tag[i - 1] === cap && dist[i - 1] < 0) (dist[i - 1] = d), (queue[qt++] = i - 1);
-      if (cx < GW - 1 && tag[i + 1] === cap && dist[i + 1] < 0) (dist[i + 1] = d), (queue[qt++] = i + 1);
-      if (i >= GW && tag[i - GW] === cap && dist[i - GW] < 0) (dist[i - GW] = d), (queue[qt++] = i - GW);
-      if (i < this.n - GW && tag[i + GW] === cap && dist[i + GW] < 0) (dist[i + GW] = d), (queue[qt++] = i + GW);
+      if (cx > 0 && tag[i - 1] === cap && dist[i - 1] < 0) {
+        dist[i - 1] = d;
+        queue[qt++] = i - 1;
+      }
+      if (cx < GW - 1 && tag[i + 1] === cap && dist[i + 1] < 0) {
+        dist[i + 1] = d;
+        queue[qt++] = i + 1;
+      }
+      if (i >= GW && tag[i - GW] === cap && dist[i - GW] < 0) {
+        dist[i - GW] = d;
+        queue[qt++] = i - GW;
+      }
+      if (i < this.n - GW && tag[i + GW] === cap && dist[i + GW] < 0) {
+        dist[i + GW] = d;
+        queue[qt++] = i + GW;
+      }
     }
     return qt;
   }
@@ -468,7 +480,10 @@ export class Grid {
           const i = cy * GW + cx;
           if (this.state[i] !== EMPTY) continue;
           const d = dx * dx + dy * dy;
-          if (d < bestD) (bestD = d), (best = i);
+          if (d < bestD) {
+            bestD = d;
+            best = i;
+          }
         }
       }
       if (best >= 0) return this.cellCenter(best);

@@ -424,7 +424,17 @@ export class Game {
     for (let k = 0; k < 14; k++) {
       const a = L.angle + rand(-0.5, 0.5);
       const s = rand(80, 340);
-      this.particles.spawn(L.x + dx * 26, LAUNCHER_Y + dy * 26, Math.cos(a) * s, Math.sin(a) * s, rand(0.2, 0.45), rand(2, 5), c, P_GLOW, 5);
+      this.particles.spawn(
+        L.x + dx * 26,
+        LAUNCHER_Y + dy * 26,
+        Math.cos(a) * s,
+        Math.sin(a) * s,
+        rand(0.2, 0.45),
+        rand(2, 5),
+        c,
+        P_GLOW,
+        5,
+      );
     }
     this.events.push({ type: 'shoot' });
     return true;
@@ -520,9 +530,18 @@ export class Game {
     if (!m.inOpen) {
       m.x = nx;
       m.y = ny;
-      if (m.x < 4) (m.x = 4), (m.vx = Math.abs(m.vx));
-      if (m.x > WORLD_W - 4) (m.x = WORLD_W - 4), (m.vx = -Math.abs(m.vx));
-      if (m.y < 4) (m.y = 4), (m.vy = Math.abs(m.vy));
+      if (m.x < 4) {
+        m.x = 4;
+        m.vx = Math.abs(m.vx);
+      }
+      if (m.x > WORLD_W - 4) {
+        m.x = WORLD_W - 4;
+        m.vx = -Math.abs(m.vx);
+      }
+      if (m.y < 4) {
+        m.y = 4;
+        m.vy = Math.abs(m.vy);
+      }
       if (grid.stateAt(m.x, m.y) === EMPTY && !grid.contact(m.x, m.y, SHOT_COLLIDE, n)) m.inOpen = true;
       return MOVE;
     }
@@ -551,7 +570,10 @@ export class Game {
     if (grid.contact(nx, ny, SHOT_COLLIDE, n)) {
       let ux = n.nx;
       let uy = n.ny;
-      if (ux === 0 && uy === 0) (ux = -m.vx), (uy = -m.vy);
+      if (ux === 0 && uy === 0) {
+        ux = -m.vx;
+        uy = -m.vy;
+      }
       const dot = m.vx * ux + m.vy * uy;
       if (dot < 0) {
         m.contacts++;
@@ -627,7 +649,17 @@ export class Game {
     }
     // comet tail
     if (Math.random() < 0.9) {
-      this.particles.spawn(s.x + rand(-3, 3), s.y + rand(-3, 3), -s.vx * 40 + rand(-30, 30), -s.vy * 40 + rand(-30, 30), rand(0.25, 0.5), rand(2, 4.5), c, P_GLOW, 3);
+      this.particles.spawn(
+        s.x + rand(-3, 3),
+        s.y + rand(-3, 3),
+        -s.vx * 40 + rand(-30, 30),
+        -s.vy * 40 + rand(-30, 30),
+        rand(0.25, 0.5),
+        rand(2, 4.5),
+        c,
+        P_GLOW,
+        3,
+      );
     }
   }
 
@@ -850,7 +882,10 @@ export class Game {
       }
       if (!moved && grid.stateAt(w.x, w.y) !== EMPTY) {
         const e = grid.nearestEmpty(w.x, w.y, 10);
-        if (e) (w.x = e[0]), (w.y = e[1]);
+        if (e) {
+          w.x = e[0];
+          w.y = e[1];
+        }
       }
 
       // pegs
@@ -910,8 +945,14 @@ export class Game {
         const bx = b.x + ux * push;
         const by = b.y + uy * push;
         // only separate into open space
-        if (grid.stateAt(ax, ay) === EMPTY) (a.x = ax), (a.y = ay);
-        if (grid.stateAt(bx, by) === EMPTY) (b.x = bx), (b.y = by);
+        if (grid.stateAt(ax, ay) === EMPTY) {
+          a.x = ax;
+          a.y = ay;
+        }
+        if (grid.stateAt(bx, by) === EMPTY) {
+          b.x = bx;
+          b.y = by;
+        }
         if (rel > 0) {
           a.vx -= rel * ux;
           a.vy -= rel * uy;
@@ -937,7 +978,11 @@ export class Game {
       const cx = ((i % GW) + 0.5) * CELL;
       const cy = (Math.floor(i / GW) + 0.5) * CELL;
       const d = (cx - x) ** 2 + (cy - y) ** 2;
-      if (d < bd) (bd = d), (bx = cx), (by = cy);
+      if (d < bd) {
+        bd = d;
+        bx = cx;
+        by = cy;
+      }
     }
     return [bx, by];
   }
@@ -952,7 +997,18 @@ export class Game {
     for (let k = 0; k < eaten.length; k += 2) {
       const [x, y] = this.grid.cellCenter(eaten[k]);
       const c = PALETTE[this.grid.color[eaten[k]]];
-      this.particles.spawn(x, y, nx * rand(40, 140) + rand(-50, 50), ny * rand(40, 140) + rand(-50, 50), rand(0.4, 0.8), rand(2, 3.5), c, P_INK, 2, 300);
+      this.particles.spawn(
+        x,
+        y,
+        nx * rand(40, 140) + rand(-50, 50),
+        ny * rand(40, 140) + rand(-50, 50),
+        rand(0.4, 0.8),
+        rand(2, 3.5),
+        c,
+        P_INK,
+        2,
+        300,
+      );
     }
     w.defV -= 3;
     this.ripples.push({ x: bx, y: by, t0: this.t, amp: 0.25 });

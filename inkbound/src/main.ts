@@ -1,6 +1,7 @@
 import './style.css';
 import { ARENA_H, LAUNCHER_Y, MAX_BOUNCES, STEP, WORLD_W } from './config';
 import { Sound } from './audio';
+import { DebugOverlay } from './debug';
 import { Game } from './game';
 import { Hud } from './hud';
 import { Renderer } from './renderer';
@@ -43,6 +44,7 @@ const hud = new Hud(game, renderer, {
   pause: () => togglePause(),
 });
 hud.setMuted(sound.muted);
+const debug = new DebugOverlay(game, renderer);
 
 function togglePause() {
   if (game.phase !== 'playing') return;
@@ -324,6 +326,7 @@ function frame(now: number) {
   const dt = Math.min(rawDt, 0.1);
   last = now;
   adaptQuality(rawDt);
+  debug.frame(rawDt);
   acc += dt;
   let steps = 0;
   while (acc >= STEP && steps < 12) {

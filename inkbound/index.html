@@ -5,7 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
     <meta name="theme-color" content="#05060c" />
     <meta name="description" content="Inkbound: fire bouncing ribbons of living ink to seal off the void." />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2307080f'/%3E%3Cpath d='M8 56 L30 8 L56 40 Z' fill='%2338e6a3'/%3E%3Cpath d='M8 56 L30 8 L8 8 Z' fill='%23ff5770'/%3E%3Ccircle cx='44' cy='18' r='6' fill='%23e9ecff'/%3E%3C/svg%3E" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2307080f'/%3E%3Cpath d='M8 56 L30 8 L56 40 Z' fill='%2338e6a3'/%3E%3Cpath d='M8 56 L30 8 L8 8 Z' fill='%23ff5770'/%3E%3Ccircle cx='44' cy='18' r='6' fill='%23e9ecff'/%3E%3C/svg%3E"
+    />
     <title>Inkbound</title>
   </head>
   <body>
@@ -17,7 +20,10 @@
         <span id="level">1</span>
       </div>
       <div class="progress">
-        <div class="bar"><div id="fill"></div><div id="target"></div></div>
+        <div class="bar">
+          <div id="fill"></div>
+          <div id="target"></div>
+        </div>
         <div class="row"><span id="pct">0%</span><span id="powers"></span><span id="lives" title="Ink drops (lives)"></span></div>
       </div>
       <div class="stat right">
@@ -44,11 +50,19 @@
         <h1>INK<span>BOUND</span></h1>
         <p class="tag">Seal the void with living ink.</p>
         <ul class="how">
-          <li><i class="d d1"></i><span class="mouse-only"><b>Aim</b> with the mouse and <b>click</b> to fire</span><span class="touch-only"><b>Drag</b> to aim, <b>release</b> to fire</span> a ribbon of ink.</li>
-          <li><i class="d d2"></i>Ink <b>bounces</b> off walls, pegs and territory. Pick <b>0–3 bounces</b><span class="mouse-only"> with the wheel or keys 0–3</span><span class="touch-only"> by tapping the dots</span>.</li>
+          <li>
+            <i class="d d1"></i><span class="mouse-only"><b>Aim</b> with the mouse and <b>click</b> to fire</span
+            ><span class="touch-only"><b>Drag</b> to aim, <b>release</b> to fire</span> a ribbon of ink.
+          </li>
+          <li>
+            <i class="d d2"></i>Ink <b>bounces</b> off walls, pegs and territory. Pick <b>0–3 bounces</b
+            ><span class="mouse-only"> with the wheel or keys 0–3</span><span class="touch-only"> by tapping the dots</span>.
+          </li>
           <li><i class="d d3"></i>When the ink lands it hardens. Every pocket with <b>no wisps</b> inside floods with color.</li>
           <li><i class="d d4"></i>A wisp touching <b>wet ink</b> splashes it, and you lose a drop.</li>
-          <li><i class="d d5"></i>Seal glowing <b>orbs</b> inside your ink for powers: <b>freeze</b>, <b>hard ink</b>, an extra <b>drop</b>.</li>
+          <li>
+            <i class="d d5"></i>Seal glowing <b>orbs</b> inside your ink for powers: <b>freeze</b>, <b>hard ink</b>, an extra <b>drop</b>.
+          </li>
           <li><i class="d d1"></i>Fill the target to clear the level. Same-color neighbours give a <b>color link</b> bonus.</li>
         </ul>
         <button id="btn-play" class="big">Play</button>
@@ -66,9 +80,12 @@
       <div class="panel" data-panel="cleared">
         <h2 id="clear-title">Level sealed</h2>
         <dl class="stats">
-          <dt>Shots</dt><dd id="clear-shots">0</dd>
-          <dt>Biggest pour</dt><dd id="clear-best">0</dd>
-          <dt>Bonus</dt><dd id="clear-bonus" class="hl">0</dd>
+          <dt>Shots</dt>
+          <dd id="clear-shots">0</dd>
+          <dt>Biggest pour</dt>
+          <dd id="clear-best">0</dd>
+          <dt>Bonus</dt>
+          <dd id="clear-bonus" class="hl">0</dd>
         </dl>
         <p class="sub">+1 ink drop</p>
         <button id="btn-next" class="big">Next level</button>

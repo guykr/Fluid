@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { BORDER, CELL, GH, GW } from '../src/config';
 import { EMPTY, Grid, SOLID, WET } from '../src/grid';
 
-
 const cellIdx = (cx: number, cy: number) => cy * GW + cx;
 
 /** Lay a straight wet line from (x0,y0) to (x1,y1) in world units. */
@@ -109,5 +108,3 @@ describe('Grid', () => {
     expect(g.color[g.cellIndex(450, 450)]).toBe(5);
   });
 });
-
-

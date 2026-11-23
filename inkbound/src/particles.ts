@@ -36,18 +36,7 @@ export class Particles {
     this.kind = new Uint8Array(max);
   }
 
-  spawn(
-    x: number,
-    y: number,
-    vx: number,
-    vy: number,
-    life: number,
-    size: number,
-    c: readonly number[],
-    kind = P_GLOW,
-    drag = 2,
-    grav = 0,
-  ) {
+  spawn(x: number, y: number, vx: number, vy: number, life: number, size: number, c: readonly number[], kind = P_GLOW, drag = 2, grav = 0) {
     let i = this.count;
     if (i >= this.max) {
       // Recycle a random old particle rather than dropping the new one.
@@ -74,7 +63,18 @@ export class Particles {
     for (let k = 0; k < n; k++) {
       const a = Math.random() * Math.PI * 2;
       const s = speed * (0.3 + Math.random() * 0.7);
-      this.spawn(x, y, Math.cos(a) * s, Math.sin(a) * s, life * (0.6 + Math.random() * 0.6), size * (0.6 + Math.random() * 0.7), c, kind, 2.5, grav);
+      this.spawn(
+        x,
+        y,
+        Math.cos(a) * s,
+        Math.sin(a) * s,
+        life * (0.6 + Math.random() * 0.6),
+        size * (0.6 + Math.random() * 0.7),
+        c,
+        kind,
+        2.5,
+        grav,
+      );
     }
   }
 
