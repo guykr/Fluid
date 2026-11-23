@@ -1,6 +1,7 @@
 import {
   ARENA_H,
   BAY_H,
+  BORDER,
   CELL,
   GH,
   GW,
@@ -29,14 +30,11 @@ const K_DROP = 3;
 const K_RING = 4;
 const K_DOT = 6;
 const K_TURRET = 7;
-const K_GUN = 8;
 const K_BAR = 9;
 const K_WELL = 10;
 const K_TOKEN = 11; // pickup badge: rounded diamond
 
 // launcher geometry (world units)
-const GUN_W = 10.5; // barrel half width
-const GUN_L = 2.7; // barrel half length, in barrel widths
 const TURRET_R = 27;
 
 const FLOATS = 16;
@@ -163,6 +161,16 @@ export class Renderer {
   private squash = 0;
   private squashV = 0;
   private lastFiredAt = NaN;
+  /** Smoothed slide speed along the wall (world units/s), for the drop's smear. */
+  private dropVel = 0;
+  /** Launcher drop uniforms: slosh, slide speed (-1..1), size, unused. */
+  private dropU = new Float32Array(4);
+  /** The ink the drop held before the latest change (rgb) and how far the new one has risen. */
+  private dropPrev = new Float32Array(4);
+  /** The next ink (rgb, eased toward the queue) and how strongly it tints the drop's base. */
+  private dropNext = new Float32Array([0, 0, 0, 0]);
+  private inkIdx = -1;
+  private inkT0 = -10;
   /** Dust kicked up at the turret's base: kind 0 = scuff, 1 = shot thump. */
   private puffs: { x: number; y: number; t0: number; dx: number; dy: number; kind: number }[] = [];
   private lastT = 0;
@@ -405,6 +413,11 @@ export class Renderer {
     gl.uniform2f(this.sprite.u.uOffset, ox, oy);
     gl.uniform1f(this.sprite.u.uTime, t);
     gl.uniform1f(this.sprite.u.uLight, currentTheme() === 'light' ? 1 : 0);
+    const inset = BORDER * CELL;
+    gl.uniform4f(this.sprite.u.uInner, inset, inset, WORLD_W - inset, ARENA_H - inset);
+    gl.uniform4fv(this.sprite.u.uDrop, this.dropU);
+    gl.uniform4fv(this.sprite.u.uDropPrev, this.dropPrev);
+    gl.uniform4fv(this.sprite.u.uDropNext, this.dropNext);
     gl.bindVertexArray(this.spriteVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instBuf);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.inst, 0, this.count * FLOATS);
@@ -464,6 +477,7 @@ export class Renderer {
     this.mPrevY = ly;
     const dv = v - this.mPrevV;
     this.mPrevV = v;
+    this.dropVel += (v - this.dropVel) * (1 - Math.exp(-dt * 12));
     const kick = Math.tanh(dv / 350);
     if (Math.abs(kick) > 0.02) {
       this.leanV -= 2.7 * kick;
@@ -1133,18 +1147,17 @@ export class Renderer {
       this.push(x, y, SHOT_RADIUS, K_DROP, c[0], c[1], c[2], 1, sh.vx, sh.vy, 0.9);
     }
 
-    // ---- launcher: turret dome, twin-rail barrel, glass hub, loaded round
+    // ---- launcher: a living drop of ink
     const lx0 = L.px + (L.x - L.px) * alpha;
     const ly0 = L.py + (L.y - L.py) * alpha;
     this.turretMotion(L, lx0, ly0, t);
     // a squash presses the whole turret into the wall; the lean tilts the dome
     const lx = lx0 + L.nx * this.squash * 12;
     const ly = ly0 + L.ny * this.squash * 12;
-    const lc = Math.cos(this.lean);
-    const ls = Math.sin(this.lean);
-    // the turret's local "down" points out through the wall it sits on
-    const tx = -L.ny * lc - L.nx * ls;
-    const ty = -L.ny * ls + L.nx * lc;
+    // the drop's local frame: x along the wall, y into it (a liquid doesn't
+    // tilt: the lean becomes a slosh of its mass instead)
+    const tx = -L.ny;
+    const ty = L.nx;
     const dx = Math.cos(L.angle);
     const dy = Math.sin(L.angle);
     const rec = clamp(L.recoil * 0.6, -9, 4);
@@ -1159,30 +1172,54 @@ export class Renderer {
 
     this.drawPuffs(L, cur, t);
     this.glow(lx + L.nx * 6, ly + L.ny * 6, 80, cur, 0.05 + 0.08 * charge);
-    this.push(lx, ly, TURRET_R * (1 + 0.22 * this.squash), K_TURRET, cur[0], cur[1], cur[2], 1, tx, ty, 0, 0, charge);
-    const half = GUN_W * GUN_L; // barrel half length in world units
-    const reach = half * 0.78 + rec; // barrel centre, from the pivot
-    const bx = lx + dx * reach;
-    const by = ly + dy * reach;
-    this.push(bx, by, GUN_W, K_GUN, cur[0], cur[1], cur[2], 1, dx, dy, GUN_L - 1, 0, charge, ready ? 1 : 0, hard ? 1 : 0);
-    // glass hub at the pivot, showing the loaded ink
-    const hubPulse = ready ? 1 + Math.sin(t * 5) * 0.05 : 0.9;
-    this.push(lx, ly, 11, K_BALL, 0.17, 0.19, 0.3, 1);
-    this.push(lx, ly, 6 * hubPulse, K_BALL, cur[0] * 0.8, cur[1] * 0.8, cur[2] * 0.8, 1, 1, 0, 0, 0, 0.05 + 0.1 * charge);
-    this.glow(lx, ly, 24, cur, 0.12 + 0.18 * charge);
-    // the next round sits between the prongs once charged
-    const tipD = reach + half * 0.92;
-    if (ready && charge > 0.35) {
-      const k = clamp((charge - 0.35) / 0.4, 0, 1);
-      const rx = lx + dx * (reach + half * 0.58);
-      const ry = ly + dy * (reach + half * 0.58);
-      this.push(rx, ry, 4.8 * k, K_DROP, ink[0] * 0.62, ink[1] * 0.62, ink[2] * 0.62, 1, dx, dy, 0.35);
-      this.glow(rx, ry, 20, ink, 0.14 * k);
-      if (hard) {
-        const pulse = 1 + 0.12 * Math.sin(t * 6);
-        this.push(rx, ry, 10 * pulse * k, K_RING, 1.3, 1.05, 0.5, 0.85, 1, 0, 0, 1, 0.16);
-      }
+    // the aim in the drop's own frame (x along the wall, y into it)
+    const ax = dx * tx + dy * ty;
+    const ay = -dx * ty + dy * tx;
+    // the tip grows as it charges and lunges forward when it fires, then
+    // shrinks back and regrows with the next charge
+    const lunge = fired >= 0 && fired < 0.3 ? Math.sin((Math.PI * fired) / 0.3) * 0.75 : 0;
+    const stretch = clamp(0.3 + 0.7 * charge + lunge + 2 * this.squash + rec * 0.02, 0.03, 1.5);
+    const size = TURRET_R * (1 + 0.12 * this.squash);
+    // a new loaded ink rises through the drop over most of a second; the next
+    // ink in the queue tints its base, easing over when the queue changes
+    const curIdx = game.queue[0];
+    if (curIdx !== this.inkIdx) {
+      const old = this.inkIdx >= 0 ? PALETTE[this.inkIdx] : cur;
+      this.dropPrev[0] = old[0];
+      this.dropPrev[1] = old[1];
+      this.dropPrev[2] = old[2];
+      this.inkT0 = this.inkIdx >= 0 ? t : -10;
+      this.inkIdx = curIdx;
     }
+    this.dropPrev[3] = clamp((t - this.inkT0) / 0.9, 0, 1);
+    const nxt = game.queue.length > 1 ? PALETTE[game.queue[1]] : cur;
+    // the pool at the base holds the next ink. When the loaded ink changes,
+    // that pool is what rises through the drop; once it has risen, the
+    // following ink seeps in at the base as the new pool
+    const since = t - this.inkT0;
+    const refill = clamp((since - 0.75) / 0.45, 0, 1);
+    if (refill === 0) for (let k = 0; k < 3; k++) this.dropNext[k] = nxt[k];
+    else {
+      const ke = 1 - Math.exp(-dtR * 5);
+      for (let k = 0; k < 3; k++) this.dropNext[k] += (nxt[k] - this.dropNext[k]) * ke;
+    }
+    this.dropNext[3] = 0.97 * refill * refill * (3 - 2 * refill);
+    this.dropU[0] = this.lean * 1.6;
+    this.dropU[1] = clamp(this.dropVel / 900, -1, 1);
+    this.dropU[2] = size;
+    this.push(lx, ly, size, K_TURRET, cur[0], cur[1], cur[2], 1, tx, ty, 0, 0, charge, ax, ay, stretch);
+    // where the tip is, in the world
+    const tipL = 0.5 + stretch;
+    const tlx = this.dropU[1] * -0.3 + this.dropU[0] + ax * tipL;
+    const tly = -0.24 + ay * tipL;
+    const tipX = lx + (tx * tlx - ty * tly) * size;
+    const tipY = ly + (ty * tlx + tx * tly) * size;
+    const tipD = Math.hypot(tipX - lx, tipY - ly);
+    if (hard && ready) {
+      const k = clamp((charge - 0.35) / 0.45, 0, 1);
+      this.push(tipX + dx * 4, tipY + dy * 4, 10 * (1 + 0.12 * Math.sin(t * 6)) * k, K_RING, 1.3, 1.05, 0.5, 0.85, 1, 0, 0, 1, 0.16);
+    }
+    this.glow(tipX, tipY, 22, ink, 0.08 + 0.2 * charge);
     // muzzle flash
     if (fired >= 0 && fired < 0.18) {
       const f = 1 - fired / 0.18;

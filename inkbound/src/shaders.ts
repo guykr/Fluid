@@ -375,6 +375,7 @@ out vec4 vParam;
 flat out int vKind;
 out float vAdd;
 out float vStretch;
+out vec2 vPos; // world position
 void main(){
   int kind = int(iA.w + 0.5);
   vec2 dir = iC.xy;
@@ -383,14 +384,15 @@ void main(){
   float st = iC.z;
   vec2 scl;
   float pad = 1.0;
-  if (kind == 3 || kind == 8 || kind == 9) { scl = vec2(1.0 + st, 1.0); pad = kind == 8 ? 1.12 : 1.25; }
-  else if (kind == 7) { scl = vec2(1.0); pad = 1.5; }
+  if (kind == 3 || kind == 9) { scl = vec2(1.0 + st, 1.0); pad = 1.25; }
+  else if (kind == 7) { scl = vec2(1.0); pad = 2.4; } // room for the stretched tip
   else if (kind == 1 || kind == 2) { float s = 1.0 + st; scl = vec2(s, 1.0 / s); pad = kind == 1 ? 1.35 : 1.0; }
   else { scl = vec2(1.0); }
   vec2 local = aCorner * pad;
   vec2 p = local * scl * iA.z;
   vec2 world = iA.xy + dir * p.x + vec2(-dir.y, dir.x) * p.y;
   gl_Position = vec4(world * uScale + uOffset, 0.0, 1.0);
+  vPos = world;
   vLocal = local;
   vColor = iB;
   vParam = iD;
@@ -409,7 +411,36 @@ in float vAdd;
 in float vStretch;
 uniform float uTime;
 uniform float uLight; // paper theme: brightness is ink density
+in vec2 vPos;
+uniform vec4 uInner; // the arena's inner wall surfaces: x0, y0, x1, y1
+uniform vec4 uDrop; // launcher drop: slosh, slide speed (-1..1), size in world units, unused
+uniform vec4 uDropPrev; // the ink it held before (rgb) and how far the new ink has risen (0..1)
+uniform vec4 uDropNext; // the next ink in the queue (rgb) and how much of it tints the base
 out vec4 o;
+// A sprite with a soft drop shadow outside its shape (sh). In the dark the
+// shadow occludes what's under it. On paper there's no shadow at all:
+// occluding would lift the ink beneath into a pale halo, and adding graphite
+// reads as a dark smudge.
+vec4 shadowed(vec3 c, float m, float sh){
+  return uLight > 0.5 ? vec4(c * m, m) : vec4(c * m, m + sh * (1.0 - m));
+}
+float sminK(float a, float b, float k){
+  float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+  return mix(b, a, h) - k * h * (1.0 - h);
+}
+// a capsule whose radius tapers from ra at a to rb at b (a teardrop)
+float sdTear(vec2 p, vec2 a, vec2 b, float ra, float rb){
+  vec2 ba = b - a;
+  float h = max(length(ba), 1e-4);
+  vec2 d = ba / h;
+  vec2 q = vec2(abs(dot(p - a, vec2(d.y, -d.x))), dot(p - a, d));
+  float bb = (ra - rb) / h;
+  float a2 = sqrt(max(1.0 - bb * bb, 0.0));
+  float k = dot(q, vec2(-bb, a2));
+  if (k < 0.0) return length(q) - ra;
+  if (k > a2 * h) return length(q - vec2(0.0, h)) - rb;
+  return dot(q, vec2(a2, bb)) - ra;
+}
 void main(){
   vec3 rgb = vColor.rgb;
   float a = 0.0;
@@ -451,7 +482,7 @@ void main(){
     }
     // drop shadow outside the disc
     float sh = (1.0 - smoothstep(0.9, 1.3, length(vLocal - vec2(0.12, 0.18)))) * (1.0 - m) * 0.45;
-    o = vec4(c * m, m + sh * (1.0 - m));
+    o = shadowed(c, m, sh);
     o.rgb *= 1.0; // premultiplied
     return;
   } else if (vKind == 2) {
@@ -536,86 +567,87 @@ void main(){
     o = vec4(c * m + rgb * glow, m);
     return;
   } else if (vKind == 7) {
-    // launcher turret: a domed housing on a mounting plate, set into the wall.
-    // rgb = loaded ink, vParam.x = charge (0..1)
+    const float POOL_H = 0.34; // height of the next-ink pool at the drop's base (local units)
+    // launcher: a living drop of ink clinging to the frame. Its body is a
+    // wobbly blob that smears along the wall as it slides (trailing a thin
+    // tail) and sloshes when it stops; a thin puddle hugs whatever walls are
+    // near, so it wraps round corners; and a teardrop tip stretches toward the
+    // aim, quivers as it charges, beads a drop and lunges when it fires.
+    // Local +y points into the wall. rgb = loaded ink;
+    // vParam = (charge, aim.x, aim.y in local space, tip stretch)
     vec2 q = vLocal;
-    vec2 dc = q - vec2(0.0, 0.1);
-    float dome = max(length(dc) - 0.92, q.y - 0.1);
-    vec2 pb = abs(q - vec2(0.0, 0.27)) - vec2(1.12, 0.16);
-    float plate = length(max(pb, 0.0)) + min(max(pb.x, pb.y), 0.0) - 0.1;
-    float sd = min(dome, plate);
-    float aa = fwidth(sd) * 1.2;
-    float m = 1.0 - smoothstep(-aa, aa, sd);
-    float rd = length(dc);
-    float z = sqrt(max(0.0, 0.92 * 0.92 - rd * rd));
-    vec3 n = dome < plate ? normalize(vec3(dc, z * 1.1)) : normalize(vec3(0.0, -0.35, 1.0));
-    float dif = max(dot(n, L), 0.0);
-    float spe = pow(max(dot(reflect(-L, n), vec3(0.0, 0.0, 1.0)), 0.0), 34.0);
-    vec3 metal = vec3(0.15, 0.17, 0.27);
-    vec3 c = metal * (0.45 + 0.85 * dif) + vec3(spe) * 0.55;
-    // brushed bands across the dome
-    c *= 0.93 + 0.07 * sin(rd * 60.0);
+    float tt = uTime;
     float charge = vParam.x;
-    // glowing seam ring on the dome
-    float seam = smoothstep(0.035, 0.0, abs(rd - 0.66)) * step(dome, plate) * step(q.y, 0.06);
-    c = mix(c, rgb * (0.45 + 0.6 * charge), seam);
-    // vent slits on the plate
-    float vx = abs(fract((q.x + 1.2) * 2.6) - 0.5);
-    float vents = smoothstep(0.14, 0.08, vx) * smoothstep(0.06, 0.0, abs(q.y - 0.29)) * step(0.3, abs(q.x)) * step(abs(q.x), 1.0);
-    c = mix(c, rgb * (0.25 + 0.45 * charge), vents * 0.9);
-    // rim light in the ink colour, and a dark line where dome meets plate
-    float edge = smoothstep(aa * 3.0 + 0.05, 0.0, abs(sd)) * m;
-    c += rgb * edge * (0.1 + 0.18 * charge);
-    c *= 1.0 - 0.6 * smoothstep(0.03, 0.0, abs(q.y - 0.1)) * step(abs(q.x), 0.9);
-    // soft shadow under the housing
-    float sh = (1.0 - smoothstep(0.0, 0.35, sd)) * (1.0 - m) * 0.5;
-    o = vec4(c * m, m + sh * (1.0 - m));
-    return;
-  } else if (vKind == 8) {
-    // launcher barrel: tapered, with a glowing ink channel and twin prongs at
-    // the muzzle. rgb = ink, vParam = (charge, ready pulse, hard ink)
-    float Lx = 1.0 + vStretch;
-    vec2 q = vLocal * vec2(Lx, 1.0);
-    float u = clamp((q.x + Lx) / (2.0 * Lx), 0.0, 1.0);
-    float hw = mix(0.95, 0.74, smoothstep(0.0, 1.0, u));
-    vec2 bq = abs(q) - vec2(Lx - 0.3, hw - 0.3);
-    float body = length(max(bq, 0.0)) + min(max(bq.x, bq.y), 0.0) - 0.3;
-    // collar
-    float xc = mix(-Lx, Lx, 0.5);
-    vec2 cq = abs(q - vec2(xc, 0.0)) - vec2(0.16, hw + 0.1);
-    float collar = length(max(cq, 0.0)) + min(max(cq.x, cq.y), 0.0) - 0.06;
-    body = min(body, collar);
-    // the slot between the prongs, open to the muzzle
-    float xs = mix(-Lx, Lx, 0.6);
-    float slot = max(abs(q.y) - 0.36, xs - q.x);
-    slot = min(slot, length(q - vec2(xs, 0.0)) - 0.36);
-    float sd = max(body, -slot);
+    vec2 aim = normalize(vParam.yz + vec2(1e-4, 0.0));
+    float stretch = vParam.w;
+    float slosh = uDrop.x;
+    float vel = uDrop.y;
+    float sp = abs(vel);
+    // the mass lags behind a slide and sloshes past where it stopped
+    vec2 c0 = vec2(-vel * 0.3 + slosh, -0.24);
+    vec2 qs = q - c0;
+    qs *= vec2(1.0 / (1.0 + 0.5 * sp), 1.0 + 0.18 * sp); // smeared flat along the wall at speed
+    float ang = atan(qs.y, qs.x);
+    float R = 0.62 * (1.0 + 0.03 * sin(tt * 2.3)) + 0.035 * sin(3.0 * ang + tt * 1.9) + 0.02 * sin(5.0 * ang - tt * 2.7);
+    float quiver = 0.018 * charge * sin(tt * 23.0 + q.x * 9.0 + q.y * 7.0);
+    float sd = length(qs) - R - quiver;
+    // a thin tail dragged out behind a slide
+    if (sp > 0.03) {
+      vec2 tailEnd = vec2(c0.x - sign(vel) * (0.55 + 1.5 * sp), 0.02);
+      sd = sminK(sd, sdTear(q, c0 + vec2(0.0, 0.25), tailEnd, 0.34, 0.05), 0.22);
+    }
+    // the teardrop tip, smoothly melted into the body
+    vec2 tipP = c0 + aim * (0.45 + stretch);
+    sd = sminK(sd, sdTear(q, c0, tipP, 0.42, mix(0.2, 0.11, clamp(stretch, 0.0, 1.0))), 0.3);
+    sd = sminK(sd, length(q - tipP - aim * 0.1) - 0.17 * charge, 0.1); // the next drop beads at the point
+    // a thin puddle hugging the frame near the drop: spreads along any wall
+    // it touches, so at a corner it wraps round onto both walls
+    float size = max(uDrop.z, 1.0);
+    vec2 w = vPos;
+    float dIn = min(min(w.x - uInner.x, uInner.z - w.x), min(w.y - uInner.y, uInner.w - w.y)) / size;
+    float film = 0.2 + 0.05 * sin(q.x * 6.0 + tt * 1.7) + 0.04 * sin(q.x * 13.0 - tt * 2.3);
+    float puddle = max(dIn - film, length((q - vec2(c0.x * 0.6, 0.0)) * vec2(0.75, 1.0)) - 1.05 - 0.25 * sp);
+    sd = sminK(sd, puddle, 0.22);
+    sd = max(sd, -dIn); // never past the frame: flat where it touches
     float aa = fwidth(sd) * 1.2;
     float m = 1.0 - smoothstep(-aa, aa, sd);
-    float yy = clamp(q.y / (hw + 0.1), -1.0, 1.0);
-    vec3 gold = vec3(1.25, 0.98, 0.45);
-    vec3 ink = mix(rgb, gold, vParam.z * 0.7);
-    vec3 metal = mix(vec3(0.3, 0.32, 0.46), vec3(0.42, 0.36, 0.26), vParam.z * 0.6);
-    float shade = 0.32 + 0.75 * sqrt(max(0.0, 1.0 - yy * yy));
-    vec3 c = metal * shade;
-    c += vec3(0.85, 0.9, 1.0) * exp(-pow((yy + 0.42) / 0.13, 2.0)) * 0.45; // specular stripe
-    c *= 1.0 - 0.5 * smoothstep(0.045, 0.0, abs(q.x - mix(-Lx, Lx, 0.2)));
-    c *= 1.0 - 0.5 * smoothstep(0.045, 0.0, abs(q.x - mix(-Lx, Lx, 0.36)));
-    c += metal * 0.6 * smoothstep(0.17, 0.0, abs(q.x - xc)); // collar shine
-    // energy channel, filling from breech to muzzle as the gun charges
-    float ch = smoothstep(0.24, 0.16, abs(q.y)) * step(u, 0.6) * step(0.07, u);
-    float lit = smoothstep(vParam.x * 0.62 + 0.03, vParam.x * 0.62 - 0.03, u);
-    float flow = 0.65 + 0.35 * sin(u * 34.0 - uTime * 13.0);
-    vec3 chc = mix(vec3(0.03, 0.035, 0.06), ink * (0.75 + 0.45 * flow * vParam.y), lit);
-    c = mix(c, chc, ch);
-    // inner faces of the prongs catch the loaded ink
-    float inner = smoothstep(0.16, 0.0, abs(abs(q.y) - 0.36)) * step(xs, q.x);
-    c += ink * inner * (0.2 + 0.35 * vParam.x);
-    // glowing prong tips
-    c += ink * smoothstep(0.35, 0.0, Lx - q.x) * (0.15 + 0.35 * vParam.x) * m;
-    // rim light
-    c += ink * smoothstep(aa * 3.0 + 0.06, 0.0, abs(sd)) * 0.16 * m;
-    o = vec4(c * m, m);
+    bool paper = uLight > 0.5;
+    // colour: a new ink rises from the base to the tip after each shot or
+    // swap (the old ink above its wavy front), and a hint of the next ink
+    // swirls in the film at the base
+    float hgt = -q.y + 0.08 * sin(q.x * 5.0 + tt * 2.2);
+    float pr = uDropPrev.w;
+    // the loaded ink rises from the pool at the base (where it already sat as
+    // the "next" ink) up to the tip
+    float frontH = mix(POOL_H, 2.9, pr * pr * (3.0 - 2.0 * pr));
+    vec3 ink = mix(uDropPrev.rgb, rgb, smoothstep(frontH + 0.14, frontH - 0.14, hgt));
+    // the next ink pools at the base: a clear hint of what's coming, with a
+    // wavy, slowly swirling surface
+    float poolTop = POOL_H + 0.05 * sin(q.x * 7.0 - tt * 1.5) + 0.03 * sin(q.x * 13.0 + tt * 2.1);
+    float nextAmt = uDropNext.w * smoothstep(poolTop + 0.06, poolTop - 0.06, hgt);
+    nextAmt *= 0.88 + 0.12 * sin(q.x * 9.0 - hgt * 6.0 - tt * 1.2);
+    ink = mix(ink, uDropNext.rgb, nextAmt);
+    float depth = clamp(-sd / 0.4, 0.0, 1.0); // a liquid dome: deepest in the middle
+    float rim = smoothstep(-0.12, 0.0, sd);
+    // a wet highlight on the body and a glint running down the tip
+    vec2 hp = q - (c0 + vec2(-0.22, -0.24));
+    float hl = exp(-dot(hp, hp) * 22.0);
+    vec2 tq = q - mix(c0, tipP, 0.55) + vec2(aim.y, -aim.x) * 0.12;
+    float glint = exp(-pow(dot(tq, aim) / 0.32, 2.0) - pow(dot(tq, vec2(aim.y, -aim.x)) / 0.05, 2.0)) * clamp(stretch * 1.5, 0.0, 1.0);
+    float shine = max(hl, glint * 0.8);
+    vec3 c;
+    if (paper) {
+      // dense ink, pigment pooling at the edge, paper showing through the shine
+      c = ink * 0.95 * (0.85 + 0.15 * depth) * (1.0 + 0.4 * rim);
+      c *= 1.0 - 0.18 * smoothstep(0.05, 0.0, abs(sd + 0.16)); // meniscus line inside the edge
+      c *= 1.0 - 0.8 * shine;
+    } else {
+      // glowing liquid: brighter in its depth, a darker skin, a white wet shine
+      c = ink * (0.55 + 0.55 * depth) * (1.0 - 0.35 * rim) + vec3(0.95, 0.97, 1.0) * shine * 0.7;
+      c += ink * 0.25 * charge * (0.5 + 0.5 * sin(tt * 6.0)) * depth;
+    }
+    float sh = (1.0 - smoothstep(0.0, 0.3, sd)) * (1.0 - m) * 0.35 * step(0.0, dIn);
+    o = shadowed(c, m, sh);
     return;
   } else if (vKind == 9) {
     // spinner bar: a glossy capsule with a glowing core and end nodes
@@ -648,7 +680,7 @@ void main(){
       c = rgb * (1.1 * ink + vParam.x * 0.8);
     }
     float sh = (1.0 - smoothstep(0.0, 0.45, length(q + vec2(0.0, -0.25) - pa) - 1.0)) * (1.0 - m) * 0.4;
-    o = vec4(c * m, m + sh * (1.0 - m));
+    o = shadowed(c, m, sh);
     return;
   } else if (vKind == 10) {
     // gravity well: a black core ringed by a spiralling accretion disc.
