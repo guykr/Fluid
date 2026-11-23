@@ -182,7 +182,7 @@ void main(){
   col += vec3(spe) * 0.55;
   float edge = smoothstep(0.5, 0.78, F.r);
   col *= mix(0.62, 1.0, edge);
-  col += (base * 1.5 + 0.6) * F.b * 1.1; // fresh-fill flash
+  col += (base * 0.9 + 0.3) * F.b; // fresh-fill flash
   col += base * rg * 0.5;
 
   vec4 outc = vec4(col * mS, mS);

@@ -289,11 +289,13 @@ export class Game {
     const dy = Math.sin(L.angle);
     const color = this.queue.shift()!;
     this.queue.push(this.randomInk());
+    // The shot starts at the pivot, inside the wall, and "tunnels" out so its
+    // trail is always anchored to solid ground.
     this.shot = {
-      x: L.x + dx * 20,
-      y: LAUNCHER_Y + dy * 20,
-      px: L.x + dx * 20,
-      py: LAUNCHER_Y + dy * 20,
+      x: L.x,
+      y: LAUNCHER_Y + 2,
+      px: L.x,
+      py: LAUNCHER_Y + 2,
       vx: dx,
       vy: dy,
       color,
@@ -811,7 +813,7 @@ export class Game {
     const L = this.launcher;
     const dx = Math.cos(L.angle);
     const dy = Math.sin(L.angle);
-    const m: Mover = { x: L.x + dx * 20, y: LAUNCHER_Y + dy * 20, vx: dx, vy: dy, inOpen: false, contacts: 0 };
+    const m: Mover = { x: L.x, y: LAUNCHER_Y + 2, vx: dx, vy: dy, inOpen: false, contacts: 0 };
     const spacing = 16;
     let acc = 0;
     let travelled = 0;

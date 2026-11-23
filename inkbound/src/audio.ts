@@ -128,6 +128,7 @@ export class Sound {
     const t0 = ctx.currentTime + when;
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuf;
+    src.loop = true;
     const f = ctx.createBiquadFilter();
     f.type = type;
     f.Q.value = q;

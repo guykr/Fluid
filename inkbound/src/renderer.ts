@@ -82,6 +82,7 @@ export class Renderer {
   private hdr: boolean;
 
   private tint = [1, 1, 1];
+  private shakeScale = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.25 : 1;
   private aimPts: number[] = [];
   private aimMarks: number[] = [];
   private rippleData = new Float32Array(32);
@@ -320,7 +321,7 @@ export class Renderer {
     const H = this.canvas.height;
 
     // world -> clip transform, with screen shake
-    const tr = game.trauma * game.trauma;
+    const tr = game.trauma * game.trauma * this.shakeScale;
     const shX = tr * 13 * (Math.sin(t * 47.3) * 0.6 + Math.sin(t * 29.7 + 1.3) * 0.4);
     const shY = tr * 13 * (Math.sin(t * 41.1 + 2.1) * 0.6 + Math.sin(t * 33.9 + 0.4) * 0.4);
     const sx = (2 * v.scale * v.dpr) / W;

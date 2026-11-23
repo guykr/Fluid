@@ -107,6 +107,7 @@ export class Hud {
     this.set('#score', Math.round(this.shownScore).toLocaleString());
     this.set('#best', 'BEST ' + Math.max(g.best, g.score).toLocaleString());
     this.set('#level', String(g.level));
+    this.set('.lbl-bounce', g.bounces === 0 ? 'BOUNCES 0' : `BOUNCES ${g.bounces} · ×${1 + g.bounces * 0.5}`);
     const pct = g.progress();
     this.set('#pct', Math.floor(pct * 100) + '%');
     $('#fill').style.transform = `scaleX(${Math.min(1, pct / 1)})`;

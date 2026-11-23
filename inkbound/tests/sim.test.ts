@@ -50,3 +50,43 @@ describe('simulation', () => {
     console.log({ shots, levels, embedded, samples, maxFlight, score: g.score, level: g.level });
   });
 });
+
+describe('shots', () => {
+  function sealedGame(aimX: number, aimY: number, bounces: number, wispX: number, wispY: number) {
+    const g = new Game();
+    g.setupLevel(1, false);
+    g.phase = 'playing' as Game['phase'];
+    g.pegs = [];
+    g.wisps.length = 1;
+    const w = g.wisps[0];
+    w.x = w.px = wispX;
+    w.y = w.py = wispY;
+    w.vx = w.vy = 0;
+    w.speed = 0;
+    w.born = 0;
+    g.launcher.x = g.launcher.px = g.launcher.targetX = 300;
+    g.setBounces(bounces);
+    g.aimAt(aimX, aimY);
+    expect(g.fire()).toBe(true);
+    for (let i = 0; i < 120 * 4 && g.shot; i++) g.step(STEP);
+    expect(g.shot).toBe(null);
+    return g;
+  }
+
+  it('a straight shot from the launcher splits the board in two', () => {
+    // straight up from x=300; wisp on the right => left half captured
+    const g = sealedGame(300, 0, 0, 450, 450);
+    expect(g.grid.fraction()).toBeGreaterThan(0.45);
+    expect(g.grid.fraction()).toBeLessThan(0.55);
+    expect(g.grid.stateAt(100, 800)).not.toBe(EMPTY);
+    expect(g.grid.stateAt(500, 800)).toBe(EMPTY);
+  });
+
+  it('a one-bounce shot seals the corner it cuts off at the launcher', () => {
+    // up-left to the left wall, then back up-right; wisp far top-right
+    const g = sealedGame(40, 520, 1, 520, 100);
+    // bottom-left triangle (between launcher, left wall and the trail) is captured
+    expect(g.grid.stateAt(60, 860)).not.toBe(EMPTY);
+    expect(g.grid.stateAt(520, 100)).toBe(EMPTY);
+  });
+});
