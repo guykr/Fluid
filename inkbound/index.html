@@ -18,7 +18,7 @@
       </div>
       <div class="progress">
         <div class="bar"><div id="fill"></div><div id="target"></div></div>
-        <div class="row"><span id="pct">0%</span><span id="lives" title="Ink drops (lives)"></span></div>
+        <div class="row"><span id="pct">0%</span><span id="powers"></span><span id="lives" title="Ink drops (lives)"></span></div>
       </div>
       <div class="stat right">
         <label id="best">BEST 0</label>
@@ -37,6 +37,7 @@
 
     <div id="popups"></div>
     <div id="toast"></div>
+    <div id="intro"></div>
 
     <div id="overlay">
       <div class="panel" data-panel="title">
@@ -47,7 +48,8 @@
           <li><i class="d d2"></i>Ink <b>bounces</b> off walls, pegs and territory. Pick <b>0–3 bounces</b><span class="mouse-only"> with the wheel or keys 0–3</span><span class="touch-only"> by tapping the dots</span>.</li>
           <li><i class="d d3"></i>When the ink lands it hardens. Every pocket with <b>no wisps</b> inside floods with color.</li>
           <li><i class="d d4"></i>A wisp touching <b>wet ink</b> splashes it, and you lose a drop.</li>
-          <li><i class="d d5"></i>Fill the target to clear the level. Same-color neighbours give a <b>color link</b> bonus.</li>
+          <li><i class="d d5"></i>Seal glowing <b>orbs</b> inside your ink for powers: <b>freeze</b>, <b>hard ink</b>, an extra <b>drop</b>.</li>
+          <li><i class="d d1"></i>Fill the target to clear the level. Same-color neighbours give a <b>color link</b> bonus.</li>
         </ul>
         <button id="btn-play" class="big">Play</button>
         <p id="title-best" class="best"></p>

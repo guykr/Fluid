@@ -94,10 +94,25 @@ export class Hud {
     el.textContent = text;
     el.style.left = sx + 'px';
     el.style.top = sy + 'px';
-    el.style.color = color === 0 ? '#fff' : cssColor(color);
+    el.style.color = color === 0 ? '#fff' : color < 0 ? '#ffd45e' : cssColor(color);
     el.style.fontSize = 22 * size * Math.max(0.7, this.renderer.view.scale) + 'px';
     this.popLayer.appendChild(el);
     setTimeout(() => el.remove(), 1500);
+  }
+
+  intro(title: string, text: string) {
+    const el = $('#intro');
+    el.innerHTML = '';
+    const a = document.createElement('div');
+    a.className = 'i1';
+    a.textContent = 'New · ' + title;
+    const b = document.createElement('div');
+    b.className = 'i2';
+    b.textContent = text;
+    el.append(a, b);
+    el.classList.remove('show');
+    void el.offsetWidth;
+    el.classList.add('show');
   }
 
   update(dt: number) {
@@ -113,6 +128,14 @@ export class Hud {
     $('#fill').style.transform = `scaleX(${Math.min(1, pct / 1)})`;
     $('#target').style.left = g.spec.target * 100 + '%';
     $('#hud').classList.toggle('reached', pct >= g.spec.target);
+    const frz = g.freezeUntil - g.t;
+    const powers =
+      (frz > 0 ? `<span class="p-freeze">❄ ${frz.toFixed(1)}s</span>` : '') +
+      (g.hardCharges > 0 ? `<span class="p-hard">◆ ×${g.hardCharges}</span>` : '');
+    if (this.lastText['#powers'] !== powers) {
+      this.lastText['#powers'] = powers;
+      $('#powers').innerHTML = powers;
+    }
     const lives = '●'.repeat(Math.max(0, g.lives));
     this.set('#lives', lives);
     $('#hud').classList.toggle('hidden', g.phase === 'title');

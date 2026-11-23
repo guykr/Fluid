@@ -264,6 +264,16 @@ function drainEvents() {
         break;
       case 'lives':
         break;
+      case 'power':
+        sound.power(ev.kind);
+        buzz(15);
+        break;
+      case 'bite':
+        sound.bite();
+        break;
+      case 'intro':
+        hud.intro(ev.title, ev.text);
+        break;
     }
   }
   game.events.length = 0;

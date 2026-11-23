@@ -224,6 +224,24 @@ export class Sound {
     this.tone(note(-5) / 2, 0.6, 1.8, { gain: 0.18, verb: 0.6 });
   }
 
+  power(kind: string) {
+    if (!this.ok()) return;
+    if (kind === 'freeze') {
+      // glassy downward sweep
+      this.tone(1800, 0, 0.9, { gain: 0.07, slide: 0.35, verb: 1, type: 'triangle' });
+      this.noise(0, 0.6, 0.06, 8000, 2500, 3, 'highpass');
+    }
+    [0, 2, 4, 7].forEach((s, i) => this.tone(note(10 + s), i * 0.05, 0.6, { gain: 0.07, verb: 0.9 }));
+  }
+
+  private lastBite = 0;
+  bite() {
+    if (!this.ok() || this.ctx!.currentTime - this.lastBite < 0.15) return;
+    this.lastBite = this.ctx!.currentTime;
+    this.noise(0, 0.12, 0.09, 1400, 500, 2);
+    this.tone(160, 0, 0.12, { gain: 0.08, slide: 0.6, verb: 0.2 });
+  }
+
   click() {
     if (!this.ok()) return;
     this.tone(note(9), 0, 0.12, { gain: 0.06, verb: 0.3 });

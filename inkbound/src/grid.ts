@@ -37,6 +37,7 @@ export class Grid {
   wetAt = new Float32Array(this.n);
   fadeAt = new Float32Array(this.n);
   flashAt = new Float32Array(this.n);
+  eatenAt = new Float32Array(this.n);
 
   interior = (GW - 2 * BORDER) * (GH - 2 * BORDER);
   solidInterior = 0;
@@ -63,6 +64,7 @@ export class Grid {
         this.wetAt[i] = -100;
         this.fadeAt[i] = -100;
         this.flashAt[i] = -100;
+        this.eatenAt[i] = -100;
       }
     }
     this.solidInterior = 0;
@@ -213,6 +215,38 @@ export class Grid {
     }
     this.wetList.length = 0;
     return cells;
+  }
+
+  private isBorder(i: number) {
+    const cx = i % GW;
+    const cy = (i / GW) | 0;
+    return cx < BORDER || cy < BORDER || cx >= GW - BORDER || cy >= GH - BORDER;
+  }
+
+  /**
+   * An eater wisp bites the territory: solid (non-border) cells within r turn
+   * back into open space. Returns the eaten cell indices.
+   */
+  erode(x: number, y: number, r: number, t: number): number[] {
+    const out: number[] = [];
+    const x0 = Math.max(0, Math.floor((x - r) / CELL));
+    const x1 = Math.min(GW - 1, Math.floor((x + r) / CELL));
+    const y0 = Math.max(0, Math.floor((y - r) / CELL));
+    const y1 = Math.min(GH - 1, Math.floor((y + r) / CELL));
+    for (let cy = y0; cy <= y1; cy++) {
+      for (let cx = x0; cx <= x1; cx++) {
+        const i = cy * GW + cx;
+        if (this.state[i] !== SOLID || this.isBorder(i)) continue;
+        const dx = x - (cx + 0.5) * CELL;
+        const dy = y - (cy + 0.5) * CELL;
+        if (dx * dx + dy * dy > r * r) continue;
+        this.state[i] = EMPTY;
+        this.eatenAt[i] = t;
+        this.solidInterior--;
+        out.push(i);
+      }
+    }
+    return out;
   }
 
   /**
@@ -448,7 +482,7 @@ export class Grid {
    * color: premultiplied palette colour (A = has colour)
    */
   pack(t: number, field: Uint8Array, col: Uint8Array) {
-    const { state, revealAt, wetAt, fadeAt, flashAt, color } = this;
+    const { state, revealAt, wetAt, fadeAt, flashAt, eatenAt, color } = this;
     for (let i = 0, o = 0; i < this.n; i++, o += 4) {
       const s = state[i];
       let solid = 0;
@@ -465,6 +499,8 @@ export class Grid {
       } else {
         const f = t - fadeAt[i];
         if (f >= 0 && f < 0.45) wet = 1 - f / 0.45;
+        const e = t - eatenAt[i];
+        if (e >= 0 && e < 0.35) solid = 1 - e / 0.35;
       }
       field[o] = (solid * 255) | 0;
       field[o + 1] = (wet * 255) | 0;

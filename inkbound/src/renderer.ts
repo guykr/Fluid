@@ -1,5 +1,5 @@
-import { ARENA_H, BAY_H, CELL, GH, GW, LAUNCHER_Y, MAX_BOUNCES, PALETTE, SHOT_RADIUS, STEP, WORLD_H, WORLD_W } from './config';
-import type { Game } from './game';
+import { ARENA_H, BAY_H, CELL, GH, GW, LAUNCHER_Y, MAX_BOUNCES, PALETTE, POWER_COLORS, SHOT_RADIUS, STEP, WORLD_H, WORLD_W } from './config';
+import { ORB_RADIUS, type Game, type WispKind } from './game';
 import { clamp } from './math';
 import { P_GLOW } from './particles';
 import {
@@ -25,6 +25,11 @@ const K_DOT = 6;
 const FLOATS = 16;
 const PEG_GLOW = [0.5, 0.6, 1.0];
 const PIP_GLOW = [0.6, 0.7, 1.0];
+const GOLD = [1.0, 0.82, 0.35];
+const ICE = [0.7, 0.9, 1.0];
+// core colour and halo colour for each wisp kind
+const WISP_CORE: Record<WispKind, number[]> = { normal: [0.35, 0.55, 1.0], hunter: [1.0, 0.3, 0.32], eater: [0.45, 1.0, 0.35] };
+const WISP_HALO: Record<WispKind, number[]> = { normal: [0.75, 0.9, 1.0], hunter: [1.0, 0.55, 0.5], eater: [0.65, 1.0, 0.5] };
 const MAX_SPRITES = 6000;
 const HUD_TOP = 64; // css px reserved for the HUD bar
 
@@ -385,6 +390,7 @@ export class Renderer {
     gl.uniform1f(this.terrain.u.uCell, CELL);
     gl.uniform1f(this.terrain.u.uTime, t);
     gl.uniform3f(this.terrain.u.uWipe, WORLD_W / 2, ARENA_H / 2, game.wipeRadius);
+    gl.uniform1f(this.terrain.u.uHard, game.shot && game.shot.hard ? 1 : 0);
     gl.uniform4fv(this.terrain.u.uRipples, this.rippleData);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.fieldTex);
@@ -439,6 +445,7 @@ export class Renderer {
     gl.uniform1f(this.composite.u.uTime, t);
     const flash = game.phase === 'clearing' ? Math.max(0, 0.18 - game.phaseTime * 0.25) : 0;
     gl.uniform1f(this.composite.u.uFlash, flash);
+    gl.uniform1f(this.composite.u.uFreeze, clamp((game.freezeUntil - t) / 0.6, 0, 1) * 0.85);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.activeTexture(gl.TEXTURE0);
   }
@@ -492,6 +499,8 @@ export class Renderer {
       const b = clamp((t - p.born) / 0.5, 0, 1);
       if (b <= 0) continue;
       const pop = b < 1 ? 1 - Math.pow(1 - b, 3) * Math.cos(b * 9) : 1; // elastic pop-in
+      const x = p.px + (p.x - p.px) * alpha;
+      const y = p.py + (p.y - p.py) * alpha;
       let s = p.r * pop * (1 + p.wob * 0.08);
       let warn = 0;
       if (p.absorbedAt >= 0) {
@@ -499,8 +508,53 @@ export class Renderer {
         s *= 1 + k * 0.3;
         warn = k;
       }
-      this.glow(p.x, p.y, s * 2.6, PEG_GLOW, 0.12 + p.flash * 0.6 + warn * 0.5);
-      this.push(p.x, p.y, s, K_BALL, 0.55, 0.6, 0.85, 1, 1, 0, 0, 0, p.flash + warn);
+      const drift = p.orbitR > 0;
+      if (drift && p.absorbedAt < 0) {
+        // faint dotted orbit so bounces can be timed
+        for (let k = 0; k < 28; k++) {
+          const a = (k / 28) * Math.PI * 2 + t * 0.15;
+          this.push(p.ox + Math.cos(a) * p.orbitR, p.oy + Math.sin(a) * p.orbitR * 0.6, 1.8, K_DOT, 0.8, 0.65, 1.1, 0.45 * b, 1, 0, 0, 1);
+        }
+      }
+      this.glow(x, y, s * 2.6, PEG_GLOW, 0.12 + p.flash * 0.6 + warn * 0.5);
+      if (drift) this.push(x, y, s, K_BALL, 0.68, 0.52, 0.95, 1, 1, 0, 0, 0, p.flash + warn);
+      else this.push(x, y, s, K_BALL, 0.55, 0.6, 0.85, 1, 1, 0, 0, 0, p.flash + warn);
+    }
+
+    // ---- power orbs
+    for (const o of game.orbs) {
+      const b = clamp((t - o.born) / 0.5, 0, 1);
+      if (b <= 0) continue;
+      const pop = b < 1 ? 1 - Math.pow(1 - b, 3) * Math.cos(b * 9) : 1;
+      const c = POWER_COLORS[o.kind];
+      const x = o.px + (o.x - o.px) * alpha;
+      const y = o.py + (o.y - o.py) * alpha;
+      let s = ORB_RADIUS * pop * (1 + 0.06 * Math.sin(t * 4 + o.seed));
+      let a = 1;
+      if (o.claimAt >= 0) {
+        const k = clamp(1 - (o.claimAt - t) / 0.4, 0, 1);
+        s *= 1 + k * 0.6;
+        a = 1 - k * 0.5;
+      }
+      this.glow(x, y, s * 4.5, c, (0.6 + 0.2 * Math.sin(t * 3 + o.seed)) * a);
+      this.push(x, y, s * 0.95, K_DOT, c[0] * 0.25, c[1] * 0.25, c[2] * 0.25, 0.85 * a);
+      this.push(x, y, s, K_RING, c[0] * 1.6, c[1] * 1.6, c[2] * 1.6, a, 1, 0, 0, 1, 0.24);
+      const rot = t * 0.8 + o.seed;
+      if (o.kind === 'freeze') {
+        for (let k = 0; k < 6; k++) {
+          const ang = rot + (k * Math.PI) / 3;
+          this.push(x + Math.cos(ang) * s * 0.5, y + Math.sin(ang) * s * 0.5, s * 0.13, K_DOT, 1, 1, 1.2, a, 1, 0, 0, 1);
+        }
+        this.push(x, y, s * 0.16, K_DOT, 1, 1, 1.2, a, 1, 0, 0, 1);
+      } else if (o.kind === 'harden') {
+        for (let k = 0; k < 4; k++) {
+          const ang = rot + (k * Math.PI) / 2 + Math.PI / 4;
+          this.push(x + Math.cos(ang) * s * 0.45, y + Math.sin(ang) * s * 0.45, s * 0.17, K_DOT, 1.3, 1.1, 0.6, a, 1, 0, 0, 1);
+        }
+        this.push(x, y, s * 0.3, K_RING, 1.3, 1.1, 0.6, a, 1, 0, 0, 1, 0.35);
+      } else {
+        this.push(x, y + s * 0.08, s * 0.32, K_DROP, c[0], c[1], c[2], a, 0, -1, 0.5);
+      }
     }
 
     // ---- particles
@@ -531,19 +585,35 @@ export class Renderer {
         const k = clamp(1 - (w.popAt - t) / 0.35, 0, 1);
         s *= 1 + k * 0.5;
       }
+      const frz = clamp((game.freezeUntil - t) / 0.6, 0, 1) * 0.65;
+      const core = WISP_CORE[w.kind];
+      const halo = WISP_HALO[w.kind];
       const tint = this.tint;
-      tint[0] = 0.75 + w.hot * 0.25;
-      tint[1] = 0.9 - w.hot * 0.3;
-      tint[2] = 1.0 - w.hot * 0.3;
-      this.glow(x, y, s * 2.4, tint, 0.22 + w.hot * 0.6);
-      this.push(x, y, s, K_WISP, tint[0], tint[1], tint[2], 1, w.defX, w.defY, w.def, 0, w.seed, 1, w.hot);
+      for (let k = 0; k < 3; k++) tint[k] = halo[k] + (ICE[k] - halo[k]) * frz;
+      const cr = core[0] + (ICE[0] - core[0]) * frz;
+      const cg = core[1] + (ICE[1] - core[1]) * frz;
+      const cb = core[2] + (ICE[2] - core[2]) * frz;
+      // a locked-on hunter stretches along its velocity; otherwise jelly squash
+      let dx = w.defX;
+      let dy = w.defY;
+      let st = w.def;
+      if (w.hunting > 0.05 && Math.abs(w.def) < 0.08) {
+        dx = w.vx;
+        dy = w.vy;
+        st = 0.28 * w.hunting;
+      }
+      const wob = w.kind === 'hunter' ? 1.8 : w.kind === 'eater' ? 0.6 : 1;
+      this.glow(x, y, s * 2.4, tint, 0.22 + w.hot * 0.6 + w.hunting * 0.25);
+      this.push(x, y, s, K_WISP, cr, cg, cb, 1, dx, dy, st, 0, w.seed, wob * (1 - frz * 0.7), w.hot);
       // two motes orbiting each wisp
-      for (let k = 0; k < 2; k++) {
-        const a = t * (2.2 + k * 0.9) * (k ? -1 : 1) + w.seed * 3 + k * Math.PI;
+      const motes = w.kind === 'eater' ? 3 : 2;
+      const spin = (w.kind === 'hunter' ? 1.8 : 1) * (1 - frz * 0.7);
+      for (let k = 0; k < motes; k++) {
+        const a = t * spin * (2.2 + k * 0.9) * (k % 2 ? -1 : 1) + w.seed * 3 + (k * Math.PI * 2) / motes;
         const rr = w.r * (1.55 + 0.25 * Math.sin(t * 1.7 + k + w.seed)) * pop;
         const mx = x + Math.cos(a) * rr;
         const my = y + Math.sin(a) * rr * 0.8;
-        this.push(mx, my, 2.2, K_DOT, 0.9, 0.97, 1.2, 0.9, 1, 0, 0, 1);
+        this.push(mx, my, 2.2, K_DOT, tint[0] * 1.2, tint[1] * 1.2, tint[2] * 1.2, 0.9, 1, 0, 0, 1);
         this.glow(mx, my, 10, tint, 0.35);
       }
     }
@@ -555,6 +625,10 @@ export class Renderer {
       const y = sh.py + (sh.y - sh.py) * alpha;
       const c = PALETTE[sh.color];
       this.glow(x, y, 46, c, 0.75);
+      if (sh.hard) {
+        this.glow(x, y, 60, GOLD, 0.6);
+        this.push(x, y, SHOT_RADIUS * 1.9, K_RING, 1.3, 1.05, 0.5, 0.9, 1, 0, 0, 1, 0.18);
+      }
       this.push(x, y, SHOT_RADIUS, K_DROP, c[0], c[1], c[2], 1, sh.vx, sh.vy, 0.9);
     }
 
@@ -578,6 +652,11 @@ export class Renderer {
       const muzzleX = lx + dx * (barrelLen * 2.2 + 8 + rec);
       const muzzleY = ly + dy * (barrelLen * 2.2 + 8 + rec);
       this.push(muzzleX, muzzleY, SHOT_RADIUS, K_DROP, cur[0], cur[1], cur[2], 1, dx, dy, 0.25);
+      if (game.hardCharges > 0) {
+        const pulse = 1 + 0.12 * Math.sin(t * 6);
+        this.push(muzzleX, muzzleY, SHOT_RADIUS * 2 * pulse, K_RING, 1.3, 1.05, 0.5, 0.9, 1, 0, 0, 1, 0.16);
+        this.glow(muzzleX, muzzleY, 40, GOLD, 0.45);
+      }
       this.glow(muzzleX, muzzleY, 30, cur, 0.6);
     }
 

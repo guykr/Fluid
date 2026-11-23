@@ -41,6 +41,20 @@ npm test         # unit tests + a headless gameplay simulation
 
 Each level adds a wisp, a peg and a little speed, and raises the fill target.
 
+### New mechanics, one per level
+
+| Level | Mechanic | What it does |
+| --- | --- | --- |
+| 2 | **Power orbs** | Drifting orbs that you claim by sealing them inside your ink (or shooting a trail over them). The power fires when the color wave reaches the orb. Orbs in a pocket that holds a wisp can't be claimed. |
+| | ❄ Freeze | Wisps and drifting pegs slow to 30% for 6 s (stacks). |
+| | ◆ Hard ink | Your next shot's wet ink can't be splashed: wisps bounce off it, and the shot passes through them. Up to 3 charges. |
+| | ● Drop | +1 life. |
+| 3 | **Hunters** (red) | While a shot is in flight they steer toward the nearest wet ink. They turn at a limited rate and get a 30% speed boost. |
+| 4 | **Drifters** (lilac pegs) | Pegs on slow elliptical orbits, shown by a dotted path. One that wanders into your territory is swallowed for points. |
+| 5 | **Eaters** (green) | Each time one bounces off your territory it bites a chunk back into open space (never the border). |
+
+Each mechanic gets an intro card the first time it appears.
+
 ## Tech stack
 
 The brief was 60 fps, organic, physically smooth motion, so the game is written
@@ -87,6 +101,7 @@ src/
 tests/
   grid.test.ts  capture and flood-fill correctness
   sim.test.ts   thousands of random shots with physical invariants checked
+  depth.test.ts power orbs, hard ink, hunters, eaters, drifters, late-level sim
 ```
 
 Debug helpers: `?manual` starts with the loop suspended, and

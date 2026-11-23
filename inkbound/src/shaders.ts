@@ -123,6 +123,7 @@ uniform vec2 uGrid;
 uniform float uCell;
 uniform float uTime;
 uniform vec3 uWipe; // centre xy, radius
+uniform float uHard; // 1 while the wet ink is hardened
 out vec4 o;
 ${NOISE}
 ${RIPPLES}
@@ -197,6 +198,9 @@ void main(){
   float spw = pow(max(dot(reflect(-L, nw), vec3(0.0, 0.0, 1.0)), 0.0), 16.0);
   float shimmer = 0.85 + 0.3 * noise(c * 0.6 + uTime * 4.0);
   vec3 wc = base * 1.55 * shimmer + vec3(spw) * 1.3 + 0.12;
+  // hardened ink: a moving band of gold across the ribbon
+  float band = 0.5 + 0.5 * sin(c.x * 0.35 + c.y * 0.35 - uTime * 9.0);
+  wc = mix(wc, vec3(1.25, 1.0, 0.45) * (0.8 + 0.5 * band) + vec3(spw), uHard * 0.55);
   outc.rgb = mix(outc.rgb, wc, mW);
   outc.a = max(outc.a, mW);
   float wHalo = smoothstep(0.0, thr, F.g) * (1.0 - mW);
@@ -301,12 +305,12 @@ void main(){
     // swirling interior: two counter-rotating bands
     float sw = sin(ang * 2.0 + d * 14.0 - t * 2.6) * 0.5 + 0.5;
     float sw2 = sin(-ang * 3.0 + d * 10.0 + t * 1.9) * 0.5 + 0.5;
-    vec3 deep = vec3(0.16, 0.3, 0.85);
+    vec3 deep = vColor.rgb * 0.8;
     float rn = clamp(d / rr, 0.0, 1.0);
-    vec3 c = mix(vec3(0.85, 0.95, 1.0), deep, smoothstep(0.15, 0.95, rn));
-    c = mix(c, vec3(1.0), inner * 0.6 + sw * sw2 * 0.18 * (1.0 - rn));
+    vec3 c = mix(mix(vColor.rgb, vec3(1.0), 0.35), deep, smoothstep(0.05, 0.9, rn));
+    c = mix(c, vec3(1.0), inner * 0.35 + sw * sw2 * 0.15 * (1.0 - rn));
     float rim = smoothstep(rr - 0.07, rr - aa, d) * core;
-    c += vec3(0.55, 0.75, 1.0) * rim * 0.9;
+    c += mix(vColor.rgb, vec3(1.0), 0.45) * rim * 0.9;
     c *= 0.95 + 0.12 * sin(t * 2.0);
     c += vec3(1.0, 0.45, 0.45) * vParam.z * 1.5;
     vec3 col = c * core + rgb * halo * (1.0 - core) * (1.0 + vParam.z * 2.0);
@@ -389,6 +393,7 @@ uniform sampler2D uBloom;
 uniform sampler2D uBloom2;
 uniform float uTime;
 uniform float uFlash;
+uniform float uFreeze;
 out vec4 o;
 vec3 aces(vec3 x){
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
@@ -398,6 +403,8 @@ void main(){
   vec3 b = texture(uBloom, vUv).rgb * 0.75 + texture(uBloom2, vUv).rgb * 0.6;
   c += b;
   c += vec3(uFlash);
+  vec2 fv = vUv - 0.5;
+  c = mix(c, c * vec3(0.8, 0.95, 1.2) + vec3(0.0, 0.015, 0.04) * smoothstep(0.25, 0.75, length(fv)), uFreeze);
   c = aces(c * 1.05);
   vec2 v = vUv - 0.5;
   c *= 1.0 - 0.38 * pow(length(v) * 1.35, 2.6);

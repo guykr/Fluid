@@ -84,6 +84,9 @@ canvas#c {
 }
 #hud.reached #fill { background: linear-gradient(90deg, var(--amber), var(--coral)); }
 #hud .row { display: flex; justify-content: space-between; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+#powers { display: flex; gap: 10px; font-weight: 800; letter-spacing: 0.04em; }
+#powers .p-freeze { color: #9fdcff; text-shadow: 0 0 8px rgba(140, 210, 255, 0.8); }
+#powers .p-hard { color: #ffd45e; text-shadow: 0 0 8px rgba(255, 210, 90, 0.8); }
 #lives { color: var(--coral); letter-spacing: 3px; text-shadow: 0 0 8px rgba(255, 87, 112, 0.7); }
 #hud .buttons { display: flex; gap: 6px; pointer-events: auto; }
 button.icon {
@@ -147,6 +150,30 @@ button.icon.off { opacity: 0.4; text-decoration: line-through; }
   18% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
   75% { opacity: 1; }
   100% { opacity: 0; transform: translate(-50%, -60%) scale(1.03); }
+}
+
+#intro {
+  position: fixed;
+  top: 30%;
+  left: 50%;
+  transform: translate(-50%, 46px);
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  padding: 10px 18px;
+  border-radius: 14px;
+  background: rgba(14, 16, 34, 0.7);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  white-space: nowrap;
+}
+#intro.show { animation: intro 4.2s ease forwards; }
+#intro .i1 { font-size: 13px; font-weight: 900; letter-spacing: 0.22em; text-transform: uppercase; color: var(--amber); }
+#intro .i2 { font-size: 14px; color: #d4d8f5; margin-top: 4px; }
+@keyframes intro {
+  0%, 18% { opacity: 0; transform: translate(-50%, 56px); }
+  28% { opacity: 1; transform: translate(-50%, 46px); }
+  85% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, 40px); }
 }
 
 /* ---------- overlay panels ---------- */

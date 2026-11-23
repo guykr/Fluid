@@ -53,17 +53,41 @@ export function cssColor(idx: number, alpha = 1): string {
 }
 
 export interface LevelSpec {
-  wisps: number;
+  wisps: number; // total wisps, including special kinds
+  hunters: number; // wisps that chase wet ink
+  eaters: number; // wisps that erode territory
   wispSpeed: number;
-  pegs: number;
+  pegs: number; // total pegs, including drifters
+  drifters: number; // pegs that move on slow orbits
+  powerups: number; // orbs on the board at once (0 = none this level)
   target: number; // fraction of the interior to capture
 }
 
 export function levelSpec(level: number): LevelSpec {
   return {
     wisps: Math.min(1 + level, 10),
+    hunters: level >= 3 ? Math.min(Math.floor((level - 1) / 2), 3) : 0,
+    eaters: level >= 5 ? Math.min(Math.floor((level - 3) / 2), 2) : 0,
     wispSpeed: Math.min(125 + level * 13, 280),
     pegs: Math.min(2 + level, 10),
+    drifters: level >= 4 ? Math.min(level - 2, 5) : 0,
+    powerups: level >= 2 ? (level >= 4 ? 2 : 1) : 0,
     target: Math.min(0.75 + (level - 1) * 0.015, 0.86),
   };
 }
+
+/** First level each mechanic appears on, with the intro shown that level. */
+export const INTROS: Record<number, { title: string; text: string }> = {
+  2: { title: 'Power orbs', text: 'Seal an orb inside your ink to claim it' },
+  3: { title: 'Hunters', text: 'Red wisps chase your wet ink' },
+  4: { title: 'Drifters', text: 'Some pegs now move. Time your bounces' },
+  5: { title: 'Eaters', text: 'Green wisps nibble your territory away' },
+};
+
+export type PowerKind = 'freeze' | 'harden' | 'drop';
+export const POWER_COLORS: Record<PowerKind, RGB> = {
+  freeze: [0.55, 0.85, 1.0],
+  harden: [1.0, 0.85, 0.35],
+  drop: [1.0, 0.4, 0.55],
+};
+export const FREEZE_TIME = 6;
