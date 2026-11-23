@@ -8,6 +8,7 @@
   --sky: #47b8ff;
   --violet: #ad75ff;
   --panel: rgba(14, 16, 34, 0.78);
+  color-scheme: dark;
   font-family: ui-rounded, 'SF Pro Rounded', 'Nunito', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
 }
 
@@ -38,7 +39,7 @@ canvas#c {
 /* ---------- top bar ---------- */
 #hud {
   position: fixed;
-  top: 8px;
+  top: calc(8px + env(safe-area-inset-top, 0px));
   left: 50%;
   transform: translateX(-50%);
   height: 50px;

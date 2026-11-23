@@ -47,6 +47,16 @@ interface Prog {
   u: Uniforms;
 }
 
+/** The phone's top safe-area inset in CSS px (0 on desktop). */
+function safeAreaTop(): number {
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:fixed;top:0;left:0;visibility:hidden;padding-top:env(safe-area-inset-top, 0px)';
+  document.body.appendChild(probe);
+  const v = parseFloat(getComputedStyle(probe).paddingTop) || 0;
+  probe.remove();
+  return v;
+}
+
 export interface View {
   scale: number; // css px per world unit
   offX: number; // css px
@@ -240,13 +250,14 @@ export class Renderer {
     this.canvas.style.height = cssH + 'px';
 
     const margin = cssW < 500 ? 8 : 20;
+    const top = HUD_TOP + safeAreaTop();
     const availW = cssW - margin * 2;
-    const availH = cssH - HUD_TOP - margin;
+    const availH = cssH - top - margin;
     const scale = Math.min(availW / WORLD_W, availH / WORLD_H);
     this.view = {
       scale,
       offX: (cssW - WORLD_W * scale) / 2,
-      offY: HUD_TOP + (availH - WORLD_H * scale) / 2,
+      offY: top + (availH - WORLD_H * scale) / 2,
       cssW,
       cssH,
       dpr,
