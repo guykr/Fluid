@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#05060c" />
+    <title>Inkbound</title>
+  </head>
+  <body>
+    <canvas id="c"></canvas>
+
+    <div id="hud" class="hidden">
+      <div class="stat left">
+        <label>LEVEL</label>
+        <span id="level">1</span>
+      </div>
+      <div class="progress">
+        <div class="bar"><div id="fill"></div><div id="target"></div></div>
+        <div class="row"><span id="pct">0%</span><span id="lives" title="Ink drops (lives)"></span></div>
+      </div>
+      <div class="stat right">
+        <label id="best">BEST 0</label>
+        <span id="score">0</span>
+      </div>
+      <div class="buttons">
+        <button id="btn-pause" class="icon" aria-label="Pause">❚❚</button>
+        <button id="btn-mute" class="icon" aria-label="Mute">♪</button>
+      </div>
+    </div>
+
+    <div id="bay-labels" class="hidden">
+      <span class="lbl-bounce">BOUNCES</span>
+      <span class="lbl-next">NEXT</span>
+    </div>
+
+    <div id="popups"></div>
+    <div id="toast"></div>
+
+    <div id="overlay">
+      <div class="panel" data-panel="title">
+        <h1>INK<span>BOUND</span></h1>
+        <p class="tag">Seal the void with living ink.</p>
+        <ul class="how">
+          <li><i class="d d1"></i><span class="mouse-only"><b>Aim</b> with the mouse and <b>click</b> to fire</span><span class="touch-only"><b>Drag</b> to aim, <b>release</b> to fire</span> a ribbon of ink.</li>
+          <li><i class="d d2"></i>Ink <b>bounces</b> off walls, pegs and territory. Pick <b>0–3 bounces</b><span class="mouse-only"> with the wheel or keys 0–3</span><span class="touch-only"> by tapping the dots</span>.</li>
+          <li><i class="d d3"></i>When the ink lands it hardens. Every pocket with <b>no wisps</b> inside floods with colour.</li>
+          <li><i class="d d4"></i>A wisp touching <b>wet ink</b> splashes it, and you lose a drop.</li>
+          <li><i class="d d5"></i>Fill the target to clear the level. Same-colour neighbours give a <b>colour link</b> bonus.</li>
+        </ul>
+        <button id="btn-play" class="big">Play</button>
+        <p id="title-best" class="best"></p>
+        <p class="keys mouse-only">A / D move launcher · Space or right-click swap colour · P pause · M mute</p>
+        <p class="keys touch-only">Drag in the bottom bay to move the launcher · tap NEXT to swap colour</p>
+      </div>
+
+      <div class="panel" data-panel="paused">
+        <h2>Paused</h2>
+        <button id="btn-resume" class="big">Resume</button>
+        <button class="btn-menu ghost">Quit to menu</button>
+      </div>
+
+      <div class="panel" data-panel="cleared">
+        <h2 id="clear-title">Level sealed</h2>
+        <dl class="stats">
+          <dt>Shots</dt><dd id="clear-shots">0</dd>
+          <dt>Biggest pour</dt><dd id="clear-best">0</dd>
+          <dt>Bonus</dt><dd id="clear-bonus" class="hl">0</dd>
+        </dl>
+        <p class="sub">+1 ink drop</p>
+        <button id="btn-next" class="big">Next level</button>
+      </div>
+
+      <div class="panel" data-panel="gameover">
+        <h2>The ink ran dry</h2>
+        <div class="final" id="over-score">0</div>
+        <div id="over-best" class="newbest">New best!</div>
+        <p class="sub">Reached level <span id="over-level">1</span></p>
+        <button id="btn-again" class="big">Play again</button>
+        <button class="btn-menu ghost">Menu</button>
+      </div>
+    </div>
+
+    <div id="nogl" hidden>
+      <p>Inkbound needs WebGL 2. Please try a recent version of Chrome, Edge, Firefox or Safari.</p>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

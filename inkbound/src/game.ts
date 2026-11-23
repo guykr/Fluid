@@ -1,0 +1,847 @@
+import {
+  ARENA_H,
+  INK_COLORS,
+  LAUNCHER_MAX_X,
+  LAUNCHER_MIN_X,
+  LAUNCHER_Y,
+  MAX_BOUNCES,
+  MIN_AIM,
+  PALETTE,
+  SHOT_COLLIDE,
+  SHOT_MAX_AGE,
+  SHOT_RADIUS,
+  SHOT_SPEED,
+  TRAIL_STAMP,
+  WISP_RADIUS,
+  WORLD_W,
+  levelSpec,
+  type LevelSpec,
+} from './config';
+import { EMPTY, Grid, type ContactOut } from './grid';
+import { clamp, rand } from './math';
+import { P_GLOW, P_INK, Particles } from './particles';
+
+export type Phase = 'title' | 'playing' | 'clearing' | 'cleared' | 'dying' | 'gameover';
+
+export interface Wisp {
+  x: number;
+  y: number;
+  px: number;
+  py: number;
+  vx: number;
+  vy: number;
+  r: number;
+  speed: number;
+  def: number; // squash amount (spring)
+  defV: number;
+  defX: number; // squash axis
+  defY: number;
+  seed: number;
+  born: number;
+  popAt: number; // > 0 while scheduled to pop at level clear
+  hot: number; // flash after breaking a trail
+}
+
+export interface Peg {
+  x: number;
+  y: number;
+  r: number;
+  flash: number;
+  wob: number;
+  wobV: number;
+  born: number;
+  absorbedAt: number; // < 0 while alive; otherwise the time it pops
+  popped: boolean;
+}
+
+export interface Shot {
+  x: number;
+  y: number;
+  px: number;
+  py: number;
+  vx: number; // unit direction
+  vy: number;
+  color: number;
+  inOpen: boolean;
+  contacts: number;
+  maxContacts: number;
+  age: number;
+  bounces: number;
+}
+
+export interface Ripple {
+  x: number;
+  y: number;
+  t0: number;
+  amp: number;
+}
+
+export type GameEvent =
+  | { type: 'shoot' }
+  | { type: 'bounce'; n: number }
+  | { type: 'peg' }
+  | { type: 'capture'; cells: number; reveal: number; link: boolean; regions: number }
+  | { type: 'seal-empty' }
+  | { type: 'popup'; x: number; y: number; text: string; color: number; size: number }
+  | { type: 'break' }
+  | { type: 'absorb' }
+  | { type: 'wisp-pop'; i: number }
+  | { type: 'levelclear'; bonus: number }
+  | { type: 'gameover'; best: boolean }
+  | { type: 'levelstart'; level: number; target: number }
+  | { type: 'swap' }
+  | { type: 'bounces' }
+  | { type: 'lives' };
+
+interface Mover {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  inOpen: boolean;
+  contacts: number;
+}
+
+const MOVE = 0;
+const BOUNCE = 1;
+const PEG = 2;
+const END = 3;
+
+interface Wipe {
+  t0: number;
+  dur: number;
+  from: number;
+  to: number;
+  done?: () => void;
+}
+
+export interface LevelStats {
+  shots: number;
+  captured: number;
+  best: number;
+  breaks: number;
+}
+
+export class Game {
+  grid = new Grid();
+  particles = new Particles(3500);
+  wisps: Wisp[] = [];
+  pegs: Peg[] = [];
+  shot: Shot | null = null;
+  ripples: Ripple[] = [];
+  events: GameEvent[] = [];
+
+  phase: Phase = 'title';
+  paused = false;
+  t = 0;
+  level = 1;
+  spec: LevelSpec = levelSpec(1);
+  score = 0;
+  lives = 3;
+  best = 0;
+  stats: LevelStats = { shots: 0, captured: 0, best: 0, breaks: 0 };
+  clearBonus = 0;
+  phaseTime = 0;
+
+  launcher = { x: WORLD_W / 2, targetX: WORLD_W / 2, vx: 0, angle: -Math.PI / 2, recoil: 0, recoilV: 0, move: 0 };
+  queue: number[] = [];
+  bounces = 1;
+  trauma = 0;
+  wipe: Wipe | null = null;
+  wipeRadius = 0;
+
+  private demoTimer = 1.2;
+  private contactTmp: ContactOut = { nx: 0, ny: 0 };
+  private pegHit = -1;
+
+  constructor() {
+    try {
+      this.best = Number(localStorage.getItem('inkbound.best') || 0) || 0;
+    } catch {
+      this.best = 0;
+    }
+    this.queue = [this.randomInk(), this.randomInk(), this.randomInk()];
+    this.setupLevel(1, false);
+    this.phase = 'title';
+  }
+
+  // ---------------------------------------------------------------- flow
+
+  startGame() {
+    this.score = 0;
+    this.lives = 3;
+    this.level = 1;
+    this.transition(() => {
+      this.setupLevel(1, true);
+      this.phase = 'playing';
+    });
+  }
+
+  nextLevel() {
+    if (this.phase !== 'cleared') return;
+    this.transition(() => {
+      this.level++;
+      this.lives = Math.min(this.lives + 1, 6);
+      this.events.push({ type: 'lives' });
+      this.setupLevel(this.level, true);
+      this.phase = 'playing';
+    });
+  }
+
+  toTitle() {
+    this.transition(() => {
+      this.setupLevel(1, false);
+      this.phase = 'title';
+    });
+  }
+
+  private transition(mid: () => void) {
+    this.shot = null;
+    this.grid.wetList.length = 0;
+    this.wipe = {
+      t0: this.t,
+      dur: 0.7,
+      from: 0,
+      to: 1150,
+      done: () => {
+        mid();
+        this.wipe = { t0: this.t, dur: 0.9, from: 1150, to: 0 };
+      },
+    };
+  }
+
+  setupLevel(level: number, announce: boolean) {
+    this.level = level;
+    this.spec = levelSpec(level);
+    this.grid.reset();
+    this.shot = null;
+    this.particles.clear();
+    this.stats = { shots: 0, captured: 0, best: 0, breaks: 0 };
+    this.pegs = [];
+    this.wisps = [];
+    const t = this.t;
+
+    // Pegs: spread out, away from the launcher zone and walls.
+    let guard = 0;
+    while (this.pegs.length < this.spec.pegs && guard++ < 2000) {
+      const r = rand(12, 22);
+      const x = rand(60, WORLD_W - 60);
+      const y = rand(70, ARENA_H - 230);
+      if (this.pegs.some((p) => Math.hypot(p.x - x, p.y - y) < p.r + r + 80)) continue;
+      this.pegs.push({ x, y, r, flash: 0, wob: 0, wobV: 0, born: t + 0.3 + this.pegs.length * 0.07, absorbedAt: -1, popped: false });
+    }
+
+    // Wisps: in the upper part of the board.
+    guard = 0;
+    while (this.wisps.length < this.spec.wisps && guard++ < 2000) {
+      const x = rand(60, WORLD_W - 60);
+      const y = rand(60, ARENA_H * 0.6);
+      if (this.pegs.some((p) => Math.hypot(p.x - x, p.y - y) < p.r + WISP_RADIUS + 20)) continue;
+      if (this.wisps.some((w) => Math.hypot(w.x - x, w.y - y) < WISP_RADIUS * 4)) continue;
+      const a = rand(0, Math.PI * 2);
+      const s = this.spec.wispSpeed * rand(0.9, 1.1);
+      this.wisps.push({
+        x,
+        y,
+        px: x,
+        py: y,
+        vx: Math.cos(a) * s,
+        vy: Math.sin(a) * s,
+        r: WISP_RADIUS,
+        speed: s,
+        def: 0,
+        defV: 0,
+        defX: 1,
+        defY: 0,
+        seed: Math.random() * 100,
+        born: t + 0.6 + this.wisps.length * 0.12,
+        popAt: -1,
+        hot: 0,
+      });
+    }
+    if (announce) this.events.push({ type: 'levelstart', level, target: this.spec.target });
+  }
+
+  // ---------------------------------------------------------------- input
+
+  aimAt(wx: number, wy: number) {
+    const dx = wx - this.launcher.x;
+    const dy = Math.min(wy - LAUNCHER_Y, -1);
+    let a = Math.atan2(dy, dx);
+    if (a > -MIN_AIM) a = dx >= 0 ? -MIN_AIM : -Math.PI + MIN_AIM;
+    a = clamp(a, -Math.PI + MIN_AIM, -MIN_AIM);
+    this.launcher.angle = a;
+  }
+
+  moveLauncherTo(x: number) {
+    this.launcher.targetX = clamp(x, LAUNCHER_MIN_X, LAUNCHER_MAX_X);
+  }
+
+  canFire() {
+    return (this.phase === 'playing' || this.phase === 'title') && !this.paused && !this.shot && !this.wipe;
+  }
+
+  fire() {
+    if (!this.canFire()) return false;
+    const L = this.launcher;
+    const dx = Math.cos(L.angle);
+    const dy = Math.sin(L.angle);
+    const color = this.queue.shift()!;
+    this.queue.push(this.randomInk());
+    this.shot = {
+      x: L.x + dx * 20,
+      y: LAUNCHER_Y + dy * 20,
+      px: L.x + dx * 20,
+      py: LAUNCHER_Y + dy * 20,
+      vx: dx,
+      vy: dy,
+      color,
+      inOpen: false,
+      contacts: 0,
+      maxContacts: this.bounces,
+      age: 0,
+      bounces: 0,
+    };
+    L.recoilV -= 260;
+    if (this.phase === 'playing') this.stats.shots++;
+    const c = PALETTE[color];
+    for (let k = 0; k < 14; k++) {
+      const a = L.angle + rand(-0.5, 0.5);
+      const s = rand(80, 340);
+      this.particles.spawn(L.x + dx * 26, LAUNCHER_Y + dy * 26, Math.cos(a) * s, Math.sin(a) * s, rand(0.2, 0.45), rand(2, 5), c, P_GLOW, 5);
+    }
+    this.events.push({ type: 'shoot' });
+    return true;
+  }
+
+  swapColors() {
+    if (this.phase !== 'playing' || this.paused) return;
+    [this.queue[0], this.queue[1]] = [this.queue[1], this.queue[0]];
+    this.events.push({ type: 'swap' });
+  }
+
+  setBounces(n: number) {
+    const v = clamp(Math.round(n), 0, MAX_BOUNCES);
+    if (v !== this.bounces) {
+      this.bounces = v;
+      this.events.push({ type: 'bounces' });
+    }
+  }
+
+  // ---------------------------------------------------------------- simulation
+
+  step(dt: number) {
+    if (this.paused) return;
+    this.t += dt;
+    this.phaseTime += dt;
+    const t = this.t;
+
+    this.updateWipe();
+    this.updateLauncher(dt);
+    this.updateShot(dt);
+    this.updateWisps(dt);
+    this.updatePegs(dt);
+    this.particles.update(dt);
+    this.trauma = Math.max(0, this.trauma - dt * 1.4);
+    this.ripples = this.ripples.filter((r) => t - r.t0 < 1.8);
+
+    if (this.phase === 'title') this.updateDemo(dt);
+    if (this.phase === 'clearing' && this.phaseTime > 2.4) {
+      this.phase = 'cleared';
+      this.phaseTime = 0;
+    }
+    if (this.phase === 'dying' && this.phaseTime > 1.3) {
+      this.phase = 'gameover';
+      this.phaseTime = 0;
+      const isBest = this.score > this.best;
+      if (isBest) {
+        this.best = this.score;
+        try {
+          localStorage.setItem('inkbound.best', String(this.best));
+        } catch {
+          /* storage unavailable */
+        }
+      }
+      this.events.push({ type: 'gameover', best: isBest });
+    }
+  }
+
+  private updateWipe() {
+    const w = this.wipe;
+    if (!w) {
+      this.wipeRadius = 0;
+      return;
+    }
+    const k = clamp((this.t - w.t0) / w.dur, 0, 1);
+    const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+    this.wipeRadius = w.from + (w.to - w.from) * e;
+    if (k >= 1) {
+      this.wipe = null;
+      w.done?.();
+      if (!this.wipe) this.wipeRadius = 0;
+    }
+  }
+
+  private updateLauncher(dt: number) {
+    const L = this.launcher;
+    if (L.move !== 0) this.moveLauncherTo(L.targetX + L.move * 420 * dt);
+    // critically damped spring toward the target position
+    const k = 260;
+    const c = 2 * Math.sqrt(k);
+    L.vx += (k * (L.targetX - L.x) - c * L.vx) * dt;
+    L.x += L.vx * dt;
+    L.recoilV += (-900 * L.recoil - 30 * L.recoilV) * dt;
+    L.recoil += L.recoilV * dt;
+  }
+
+  private moveShot(m: Mover, ds: number, maxContacts: number): number {
+    const nx = m.x + m.vx * ds;
+    const ny = m.y + m.vy * ds;
+    const grid = this.grid;
+    const n = this.contactTmp;
+    if (!m.inOpen) {
+      m.x = nx;
+      m.y = ny;
+      if (m.x < 4) (m.x = 4), (m.vx = Math.abs(m.vx));
+      if (m.x > WORLD_W - 4) (m.x = WORLD_W - 4), (m.vx = -Math.abs(m.vx));
+      if (m.y < 4) (m.y = 4), (m.vy = Math.abs(m.vy));
+      if (grid.stateAt(m.x, m.y) === EMPTY && !grid.contact(m.x, m.y, SHOT_COLLIDE, n)) m.inOpen = true;
+      return MOVE;
+    }
+    for (let i = 0; i < this.pegs.length; i++) {
+      const p = this.pegs[i];
+      if (p.absorbedAt >= 0) continue;
+      const dx = nx - p.x;
+      const dy = ny - p.y;
+      const R = p.r + SHOT_COLLIDE + 1;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < R * R) {
+        const d = Math.sqrt(d2) || 1;
+        const ux = dx / d;
+        const uy = dy / d;
+        const dot = m.vx * ux + m.vy * uy;
+        if (dot < 0) {
+          m.vx -= 2 * dot * ux;
+          m.vy -= 2 * dot * uy;
+        }
+        m.x = p.x + ux * (R + 0.01);
+        m.y = p.y + uy * (R + 0.01);
+        this.pegHit = i;
+        return PEG;
+      }
+    }
+    if (grid.contact(nx, ny, SHOT_COLLIDE, n)) {
+      let ux = n.nx;
+      let uy = n.ny;
+      if (ux === 0 && uy === 0) (ux = -m.vx), (uy = -m.vy);
+      const dot = m.vx * ux + m.vy * uy;
+      if (dot < 0) {
+        m.contacts++;
+        if (m.contacts > maxContacts) return END;
+        m.vx -= 2 * dot * ux;
+        m.vy -= 2 * dot * uy;
+        const l = Math.hypot(m.vx, m.vy) || 1;
+        m.vx /= l;
+        m.vy /= l;
+        return BOUNCE;
+      }
+    }
+    m.x = nx;
+    m.y = ny;
+    return MOVE;
+  }
+
+  private updateShot(dt: number) {
+    const s = this.shot;
+    if (!s) return;
+    s.px = s.x;
+    s.py = s.y;
+    const grid = this.grid;
+    const c = PALETTE[s.color];
+    let remaining = SHOT_SPEED * dt;
+    while (remaining > 0 && this.shot) {
+      const ds = Math.min(2, remaining);
+      remaining -= ds;
+      const r = this.moveShot(s, ds, s.maxContacts);
+      if (r === PEG) {
+        const p = this.pegs[this.pegHit];
+        p.flash = 1;
+        p.wobV += 9;
+        this.events.push({ type: 'peg' });
+        this.ripples.push({ x: s.x, y: s.y, t0: this.t, amp: 0.35 });
+        this.sparks(s.x, s.y, s.vx, s.vy, c, 10);
+      } else if (r === BOUNCE) {
+        s.bounces++;
+        this.events.push({ type: 'bounce', n: s.bounces });
+        this.ripples.push({ x: s.x, y: s.y, t0: this.t, amp: 0.6 });
+        this.sparks(s.x, s.y, s.vx, s.vy, c, 16);
+        this.trauma = Math.min(1, this.trauma + 0.12);
+      }
+      if (s.inOpen) grid.stampWet(s.x, s.y, TRAIL_STAMP, this.t, s.color);
+      if (r === END) {
+        grid.stampWet(s.x + s.vx * 3, s.y + s.vy * 3, TRAIL_STAMP, this.t, s.color);
+        this.seal();
+        return;
+      }
+      if (s.inOpen) {
+        for (const w of this.wisps) {
+          if (w.popAt >= 0 || this.t < w.born) continue;
+          const R = w.r + SHOT_RADIUS * 0.8;
+          if ((w.x - s.x) ** 2 + (w.y - s.y) ** 2 < R * R) {
+            this.breakTrail(w);
+            return;
+          }
+        }
+      }
+    }
+    s.age += dt;
+    if (!s.inOpen && s.age > 2) {
+      this.shot = null;
+      return;
+    }
+    if (s.age > SHOT_MAX_AGE) {
+      this.seal();
+      return;
+    }
+    // comet tail
+    if (Math.random() < 0.9) {
+      this.particles.spawn(s.x + rand(-3, 3), s.y + rand(-3, 3), -s.vx * 40 + rand(-30, 30), -s.vy * 40 + rand(-30, 30), rand(0.25, 0.5), rand(2, 4.5), c, P_GLOW, 3);
+    }
+  }
+
+  private sparks(x: number, y: number, vx: number, vy: number, c: readonly number[], n: number) {
+    for (let k = 0; k < n; k++) {
+      const a = Math.atan2(vy, vx) + rand(-1.1, 1.1);
+      const sp = rand(120, 520);
+      this.particles.spawn(x, y, Math.cos(a) * sp, Math.sin(a) * sp, rand(0.25, 0.6), rand(1.5, 4), c, P_GLOW, 4);
+    }
+    for (let k = 0; k < n / 3; k++) {
+      const a = Math.atan2(vy, vx) + rand(-0.8, 0.8);
+      const sp = rand(80, 260);
+      this.particles.spawn(x, y, Math.cos(a) * sp, Math.sin(a) * sp, rand(0.5, 0.9), rand(2, 4), c, P_INK, 1.5, 700);
+    }
+  }
+
+  private seal() {
+    const s = this.shot!;
+    this.shot = null;
+    const t = this.t;
+    const grid = this.grid;
+    const trail = grid.sealWet(t);
+    const seeds: number[] = [];
+    for (const w of this.wisps) {
+      if (w.popAt >= 0) continue;
+      let i = grid.cellIndex(w.x, w.y);
+      if (i < 0 || grid.state[i] !== EMPTY) {
+        const e = grid.nearestEmpty(w.x, w.y, 6);
+        i = e ? grid.cellIndex(e[0], e[1]) : -1;
+      }
+      seeds.push(i);
+    }
+    const res = grid.capture(seeds, trail, t, s.color);
+    const c = PALETTE[s.color];
+    this.ripples.push({ x: s.x, y: s.y, t0: t, amp: 0.8 });
+
+    if (res.total === 0) {
+      this.events.push({ type: 'seal-empty' });
+      this.trauma = Math.min(1, this.trauma + 0.1);
+      return;
+    }
+
+    const bounceMult = 1 + 0.5 * s.bounces;
+    const multiMult = 1 + 0.25 * (res.regions.length - 1);
+    let gained = 0;
+    let anyLink = false;
+    for (const r of res.regions) {
+      const mult = bounceMult * multiMult * (r.link ? 1.5 : 1);
+      const pts = Math.max(5, Math.round((r.cells * mult) / 5) * 5);
+      gained += pts;
+      anyLink ||= r.link;
+      if (this.phase === 'playing' && r.cells > 4) {
+        const size = clamp(0.8 + Math.sqrt(r.cells) / 60, 0.8, 1.8);
+        this.events.push({ type: 'popup', x: r.cx, y: r.cy, text: `+${pts}`, color: s.color, size });
+        if (r.link) this.events.push({ type: 'popup', x: r.cx, y: r.cy + 26 * size, text: 'COLOR LINK ×1.5', color: s.color, size: 0.6 });
+      }
+      // a ring of light at each captured region
+      this.ripples.push({ x: r.cx, y: r.cy, t0: t + 0.1, amp: clamp(r.cells / 1500, 0.3, 1) });
+    }
+
+    // Pegs swallowed by the new territory pop for a bonus.
+    for (const p of this.pegs) {
+      if (p.absorbedAt >= 0) continue;
+      const i = grid.cellIndex(p.x, p.y);
+      if (i >= 0 && grid.state[i] !== EMPTY) {
+        p.absorbedAt = t + Math.max(0, grid.revealAt[i] - t);
+        gained += 150;
+        if (this.phase === 'playing') this.events.push({ type: 'popup', x: p.x, y: p.y - 10, text: '+150', color: 0, size: 0.75 });
+        this.events.push({ type: 'absorb' });
+      }
+    }
+
+    if (this.phase === 'playing') {
+      this.score += gained;
+      this.stats.captured += res.total;
+      this.stats.best = Math.max(this.stats.best, res.total);
+      if (s.bounces >= 2 && res.total > 300) {
+        this.events.push({ type: 'popup', x: s.x, y: s.y, text: `${s.bounces} BOUNCE!`, color: s.color, size: 0.7 });
+      }
+    }
+    this.trauma = Math.min(1, this.trauma + clamp(Math.sqrt(res.total) / 90, 0.08, 0.5));
+    for (const i of trail) {
+      if (Math.random() < 0.12) {
+        const [x, y] = grid.cellCenter(i);
+        this.particles.spawn(x, y, rand(-60, 60), rand(-60, 60), rand(0.3, 0.7), rand(2, 4), c, P_GLOW, 3);
+      }
+    }
+    this.events.push({ type: 'capture', cells: res.total, reveal: res.revealDuration, link: anyLink, regions: res.regions.length });
+
+    if (this.phase === 'playing' && grid.fraction() >= this.spec.target) this.levelClear();
+    if (this.phase === 'title' && grid.fraction() > 0.6) {
+      this.demoTimer = 3.5;
+      this.transition(() => this.setupLevel(1, false));
+    }
+  }
+
+  private breakTrail(w: Wisp) {
+    const s = this.shot;
+    this.shot = null;
+    const cells = this.grid.breakWet(this.t);
+    const color = s ? s.color : 1;
+    const c = PALETTE[color];
+    for (let k = 0; k < cells.length; k += 2) {
+      const [x, y] = this.grid.cellCenter(cells[k]);
+      const a = rand(0, Math.PI * 2);
+      const sp = rand(20, 160);
+      this.particles.spawn(x, y, Math.cos(a) * sp, Math.sin(a) * sp - 60, rand(0.5, 1.1), rand(2, 4.5), c, P_INK, 1.2, 600);
+    }
+    if (s) this.particles.burst(s.x, s.y, 30, 420, 0.6, 4, c, P_GLOW);
+    this.particles.burst(w.x, w.y, 24, 300, 0.6, 4, [1, 1, 1], P_GLOW);
+    w.hot = 1;
+    w.defV -= 6;
+    this.ripples.push({ x: w.x, y: w.y, t0: this.t, amp: 1 });
+    this.trauma = Math.min(1, this.trauma + 0.55);
+    this.events.push({ type: 'break' });
+    if (this.phase === 'playing') {
+      this.lives--;
+      this.stats.breaks++;
+      this.events.push({ type: 'lives' });
+      this.events.push({ type: 'popup', x: w.x, y: w.y - 30, text: 'SPLASH!', color: color, size: 0.8 });
+      if (this.lives <= 0) {
+        this.phase = 'dying';
+        this.phaseTime = 0;
+      }
+    }
+  }
+
+  private levelClear() {
+    this.phase = 'clearing';
+    this.phaseTime = 0;
+    const filled = Math.round(this.grid.fillAll(this.t, this.queue[0]) / 2);
+    const lifeBonus = this.lives * 500;
+    const levelBonus = this.level * 1000;
+    const shotBonus = Math.max(0, 12 - this.stats.shots) * 200;
+    this.clearBonus = lifeBonus + levelBonus + shotBonus + filled;
+    this.score += this.clearBonus;
+    this.wisps.forEach((w, i) => (w.popAt = this.t + 0.5 + i * 0.22));
+    for (const p of this.pegs) if (p.absorbedAt < 0) p.absorbedAt = this.t + 0.3 + Math.random() * 0.8;
+    this.events.push({ type: 'levelclear', bonus: this.clearBonus });
+  }
+
+  private updateWisps(dt: number) {
+    const grid = this.grid;
+    const n = this.contactTmp;
+    const t = this.t;
+    for (let wi = 0; wi < this.wisps.length; wi++) {
+      const w = this.wisps[wi];
+      w.px = w.x;
+      w.py = w.y;
+      if (w.popAt >= 0 && t >= w.popAt) {
+        this.particles.burst(w.x, w.y, 40, 380, 0.8, 5, [0.85, 0.95, 1], P_GLOW);
+        this.ripples.push({ x: w.x, y: w.y, t0: t, amp: 0.7 });
+        this.events.push({ type: 'wisp-pop', i: wi });
+        this.wisps.splice(wi, 1);
+        wi--;
+        continue;
+      }
+      if (t < w.born) continue;
+      w.hot = Math.max(0, w.hot - dt * 1.5);
+
+      // deformation spring (jelly squash on impact)
+      w.defV += (-520 * w.def - 9 * w.defV) * dt;
+      w.def = clamp(w.def + w.defV * dt, -0.4, 0.4);
+
+      const nx = w.x + w.vx * dt;
+      const ny = w.y + w.vy * dt;
+      let moved = false;
+      if (grid.contact(nx, ny, w.r, n)) {
+        const dot = w.vx * n.nx + w.vy * n.ny;
+        if (dot < 0) {
+          w.vx -= 2 * dot * n.nx;
+          w.vy -= 2 * dot * n.ny;
+          this.impact(w, n.nx, n.ny, -dot);
+        } else {
+          w.x = nx;
+          w.y = ny;
+          moved = true;
+        }
+      } else {
+        w.x = nx;
+        w.y = ny;
+        moved = true;
+      }
+      if (!moved && grid.stateAt(w.x, w.y) !== EMPTY) {
+        const e = grid.nearestEmpty(w.x, w.y, 10);
+        if (e) (w.x = e[0]), (w.y = e[1]);
+      }
+
+      // pegs
+      for (const p of this.pegs) {
+        if (p.absorbedAt >= 0) continue;
+        const dx = w.x - p.x;
+        const dy = w.y - p.y;
+        const R = w.r + p.r;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < R * R) {
+          const d = Math.sqrt(d2) || 1;
+          const ux = dx / d;
+          const uy = dy / d;
+          w.x = p.x + ux * R;
+          w.y = p.y + uy * R;
+          const dot = w.vx * ux + w.vy * uy;
+          if (dot < 0) {
+            w.vx -= 2 * dot * ux;
+            w.vy -= 2 * dot * uy;
+            this.impact(w, ux, uy, -dot);
+            p.wobV += 4;
+          }
+        }
+      }
+
+      // touching wet ink splashes the trail
+      if (this.shot && grid.wetNear(w.x, w.y, w.r * 0.85)) {
+        this.breakTrail(w);
+      }
+
+      // keep speed near nominal (gentle, so collisions still read as physical)
+      const sp = Math.hypot(w.vx, w.vy) || 1;
+      const k = 1 + (w.speed / sp - 1) * Math.min(1, dt * 2);
+      w.vx *= k;
+      w.vy *= k;
+    }
+
+    // wisp vs wisp: equal-mass elastic collisions
+    for (let i = 0; i < this.wisps.length; i++) {
+      const a = this.wisps[i];
+      if (t < a.born) continue;
+      for (let j = i + 1; j < this.wisps.length; j++) {
+        const b = this.wisps[j];
+        if (t < b.born) continue;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const R = a.r + b.r;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= R * R || d2 === 0) continue;
+        const d = Math.sqrt(d2);
+        const ux = dx / d;
+        const uy = dy / d;
+        const rel = (a.vx - b.vx) * ux + (a.vy - b.vy) * uy;
+        const push = (R - d) / 2;
+        const ax = a.x - ux * push;
+        const ay = a.y - uy * push;
+        const bx = b.x + ux * push;
+        const by = b.y + uy * push;
+        // only separate into open space
+        if (grid.stateAt(ax, ay) === EMPTY) (a.x = ax), (a.y = ay);
+        if (grid.stateAt(bx, by) === EMPTY) (b.x = bx), (b.y = by);
+        if (rel > 0) {
+          a.vx -= rel * ux;
+          a.vy -= rel * uy;
+          b.vx += rel * ux;
+          b.vy += rel * uy;
+          this.impact(a, -ux, -uy, rel * 0.5);
+          this.impact(b, ux, uy, rel * 0.5);
+        }
+      }
+    }
+  }
+
+  private impact(w: Wisp, nx: number, ny: number, speed: number) {
+    w.defX = nx;
+    w.defY = ny;
+    w.defV -= speed * 0.012;
+  }
+
+  private updatePegs(dt: number) {
+    for (const p of this.pegs) {
+      p.flash = Math.max(0, p.flash - dt * 3);
+      p.wobV += (-700 * p.wob - 10 * p.wobV) * dt;
+      p.wob += p.wobV * dt;
+      if (p.absorbedAt >= 0 && !p.popped && this.t >= p.absorbedAt) {
+        p.popped = true;
+        this.particles.burst(p.x, p.y, 26, 300, 0.7, 4, [1, 1, 1], P_GLOW);
+        this.ripples.push({ x: p.x, y: p.y, t0: this.t, amp: 0.5 });
+      }
+    }
+  }
+
+  private updateDemo(dt: number) {
+    if (this.wipe) return;
+    this.demoTimer -= dt;
+    // wander the launcher a bit
+    if (!this.shot && this.demoTimer < 0.9 && this.demoTimer + dt >= 0.9) {
+      this.moveLauncherTo(rand(120, WORLD_W - 120));
+    }
+    const target = -Math.PI / 2 + Math.sin(this.t * 0.7) * 0.9;
+    this.launcher.angle += (target - this.launcher.angle) * Math.min(1, dt * 3);
+    if (this.demoTimer <= 0 && !this.shot) {
+      this.bounces = Math.random() < 0.5 ? 1 : Math.random() < 0.5 ? 0 : 2;
+      this.fire();
+      this.demoTimer = rand(1.8, 2.8);
+    }
+  }
+
+  // ---------------------------------------------------------------- queries
+
+  /** Trace the path the next shot will take, for the dotted aiming guide. */
+  predict(out: number[], marks: number[]): number {
+    out.length = 0;
+    marks.length = 0;
+    const L = this.launcher;
+    const dx = Math.cos(L.angle);
+    const dy = Math.sin(L.angle);
+    const m: Mover = { x: L.x + dx * 20, y: LAUNCHER_Y + dy * 20, vx: dx, vy: dy, inOpen: false, contacts: 0 };
+    const spacing = 16;
+    let acc = 0;
+    let travelled = 0;
+    const saveHit = this.pegHit;
+    for (let i = 0; i < 2600; i++) {
+      const r = this.moveShot(m, 2, this.bounces);
+      travelled += 2;
+      if (r === BOUNCE || r === PEG) marks.push(m.x, m.y, r === BOUNCE ? 1 : 0);
+      if (r === END) {
+        marks.push(m.x + m.vx * 3, m.y + m.vy * 3, 2);
+        break;
+      }
+      if (!m.inOpen && travelled > 1600) break;
+      acc += 2;
+      if (acc >= spacing) {
+        acc -= spacing;
+        out.push(m.x, m.y, travelled);
+      }
+    }
+    this.pegHit = saveHit;
+    return travelled;
+  }
+
+  progress() {
+    return this.grid.fraction();
+  }
+
+  private randomInk() {
+    // avoid long runs of the same colour
+    let c: number;
+    do c = INK_COLORS[(Math.random() * INK_COLORS.length) | 0];
+    while (this.queue.length > 0 && c === this.queue[this.queue.length - 1] && Math.random() < 0.6);
+    return c;
+  }
+}

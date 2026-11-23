@@ -1,0 +1,484 @@
+import { BORDER, CELL, GH, GW, PALETTE, REVEAL_PER_CELL } from './config';
+
+export const EMPTY = 0;
+export const SOLID = 1;
+export const WET = 2;
+
+export interface Region {
+  cells: number;
+  cx: number; // centroid, world units
+  cy: number;
+  link: boolean; // touches existing territory of the same colour
+}
+
+export interface CaptureResult {
+  regions: Region[];
+  total: number;
+  revealDuration: number;
+}
+
+export interface ContactOut {
+  nx: number;
+  ny: number;
+}
+
+/**
+ * The territory grid. Every cell is EMPTY (open space where wisps roam),
+ * WET (ink laid by a shot that is still in flight) or SOLID (captured or border).
+ * Timing arrays drive the organic reveal animation on the GPU.
+ */
+export class Grid {
+  readonly w = GW;
+  readonly h = GH;
+  readonly n = GW * GH;
+  state = new Uint8Array(this.n);
+  color = new Uint8Array(this.n);
+  revealAt = new Float32Array(this.n);
+  wetAt = new Float32Array(this.n);
+  fadeAt = new Float32Array(this.n);
+  flashAt = new Float32Array(this.n);
+
+  interior = (GW - 2 * BORDER) * (GH - 2 * BORDER);
+  solidInterior = 0;
+  wetList: number[] = [];
+
+  private tag = new Uint32Array(this.n);
+  private tag2 = new Uint32Array(this.n);
+  private gen = 1;
+  private queue = new Int32Array(this.n);
+  private dist = new Int32Array(this.n);
+
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    for (let cy = 0; cy < GH; cy++) {
+      for (let cx = 0; cx < GW; cx++) {
+        const i = cy * GW + cx;
+        const border = cx < BORDER || cy < BORDER || cx >= GW - BORDER || cy >= GH - BORDER;
+        this.state[i] = border ? SOLID : EMPTY;
+        this.color[i] = 0;
+        this.revealAt[i] = -100;
+        this.wetAt[i] = -100;
+        this.fadeAt[i] = -100;
+        this.flashAt[i] = -100;
+      }
+    }
+    this.solidInterior = 0;
+    this.wetList.length = 0;
+  }
+
+  private nextGen() {
+    this.gen++;
+    if (this.gen > 0xfffffff0) {
+      this.tag.fill(0);
+      this.tag2.fill(0);
+      this.gen = 1;
+    }
+    return this.gen;
+  }
+
+  fraction() {
+    return this.solidInterior / this.interior;
+  }
+
+  cellIndex(x: number, y: number) {
+    const cx = Math.floor(x / CELL);
+    const cy = Math.floor(y / CELL);
+    if (cx < 0 || cy < 0 || cx >= GW || cy >= GH) return -1;
+    return cy * GW + cx;
+  }
+
+  stateAt(x: number, y: number) {
+    const i = this.cellIndex(x, y);
+    return i < 0 ? SOLID : this.state[i];
+  }
+
+  cellCenter(i: number): [number, number] {
+    return [((i % GW) + 0.5) * CELL, (Math.floor(i / GW) + 0.5) * CELL];
+  }
+
+  /**
+   * Treat each solid cell as a disc and test whether a circle of radius r at
+   * (x, y) touches any of them. Returns a smoothed surface normal, which gives
+   * natural looking bounces off the blobby territory edge.
+   */
+  contact(x: number, y: number, r: number, out: ContactOut, includeWet = false): boolean {
+    const D = r + CELL * 0.62;
+    const x0 = Math.floor((x - D) / CELL);
+    const x1 = Math.floor((x + D) / CELL);
+    const y0 = Math.floor((y - D) / CELL);
+    const y1 = Math.floor((y + D) / CELL);
+    let sx = 0;
+    let sy = 0;
+    let hit = false;
+    for (let cy = y0; cy <= y1; cy++) {
+      for (let cx = x0; cx <= x1; cx++) {
+        let s: number;
+        if (cx < 0 || cy < 0 || cx >= GW || cy >= GH) s = SOLID;
+        else s = this.state[cy * GW + cx];
+        if (s === SOLID || (includeWet && s === WET)) {
+          const dx = x - (cx + 0.5) * CELL;
+          const dy = y - (cy + 0.5) * CELL;
+          const d = Math.sqrt(dx * dx + dy * dy);
+          if (d < D) {
+            const w = (D - d) / (d + 1e-3);
+            sx += dx * w;
+            sy += dy * w;
+            hit = true;
+          }
+        }
+      }
+    }
+    if (hit) {
+      const l = Math.hypot(sx, sy);
+      if (l > 1e-6) {
+        out.nx = sx / l;
+        out.ny = sy / l;
+      } else {
+        out.nx = 0;
+        out.ny = 0;
+      }
+    }
+    return hit;
+  }
+
+  /** True if any WET cell lies within r of (x, y). */
+  wetNear(x: number, y: number, r: number): boolean {
+    if (this.wetList.length === 0) return false;
+    const D = r + CELL * 0.5;
+    const x0 = Math.max(0, Math.floor((x - D) / CELL));
+    const x1 = Math.min(GW - 1, Math.floor((x + D) / CELL));
+    const y0 = Math.max(0, Math.floor((y - D) / CELL));
+    const y1 = Math.min(GH - 1, Math.floor((y + D) / CELL));
+    for (let cy = y0; cy <= y1; cy++) {
+      for (let cx = x0; cx <= x1; cx++) {
+        if (this.state[cy * GW + cx] !== WET) continue;
+        const dx = x - (cx + 0.5) * CELL;
+        const dy = y - (cy + 0.5) * CELL;
+        if (dx * dx + dy * dy < D * D) return true;
+      }
+    }
+    return false;
+  }
+
+  /** Lay wet ink in a disc. Only EMPTY cells take ink. */
+  stampWet(x: number, y: number, r: number, t: number, colorIdx: number) {
+    const x0 = Math.max(0, Math.floor((x - r) / CELL));
+    const x1 = Math.min(GW - 1, Math.floor((x + r) / CELL));
+    const y0 = Math.max(0, Math.floor((y - r) / CELL));
+    const y1 = Math.min(GH - 1, Math.floor((y + r) / CELL));
+    let added = 0;
+    for (let cy = y0; cy <= y1; cy++) {
+      for (let cx = x0; cx <= x1; cx++) {
+        const i = cy * GW + cx;
+        if (this.state[i] !== EMPTY) continue;
+        const dx = x - (cx + 0.5) * CELL;
+        const dy = y - (cy + 0.5) * CELL;
+        if (dx * dx + dy * dy > r * r) continue;
+        this.state[i] = WET;
+        this.color[i] = colorIdx;
+        this.wetAt[i] = t;
+        this.wetList.push(i);
+        added++;
+      }
+    }
+    return added;
+  }
+
+  /** A wisp touched the wet ink: it splashes away. Returns the cells that were wet. */
+  breakWet(t: number): number[] {
+    const cells = this.wetList.slice();
+    for (const i of cells) {
+      if (this.state[i] === WET) {
+        this.state[i] = EMPTY;
+        this.fadeAt[i] = t;
+      }
+    }
+    this.wetList.length = 0;
+    return cells;
+  }
+
+  /** The shot landed: wet ink hardens into territory. Returns the trail cells. */
+  sealWet(t: number): number[] {
+    const cells = this.wetList.slice();
+    for (const i of cells) {
+      if (this.state[i] === WET) {
+        this.state[i] = SOLID;
+        this.revealAt[i] = t - 1;
+        this.flashAt[i] = t;
+        this.solidInterior++;
+      }
+    }
+    this.wetList.length = 0;
+    return cells;
+  }
+
+  /**
+   * Flood fill from every wisp; every EMPTY cell no wisp can reach is
+   * captured and painted with `colorIdx`. The reveal time of each captured
+   * cell grows with its distance from the trail so the colour pours out of
+   * the freshly sealed line.
+   */
+  capture(seeds: number[], trail: number[], t: number, colorIdx: number): CaptureResult {
+    const { state, queue, dist, tag, tag2 } = this;
+    const reach = this.nextGen();
+    let qh = 0;
+    let qt = 0;
+    for (const s of seeds) {
+      if (s >= 0 && state[s] === EMPTY && tag[s] !== reach) {
+        tag[s] = reach;
+        queue[qt++] = s;
+      }
+    }
+    while (qh < qt) {
+      const i = queue[qh++];
+      const cx = i % GW;
+      if (cx > 0) qt = this.visit(i - 1, reach, qt);
+      if (cx < GW - 1) qt = this.visit(i + 1, reach, qt);
+      if (i >= GW) qt = this.visit(i - GW, reach, qt);
+      if (i < this.n - GW) qt = this.visit(i + GW, reach, qt);
+    }
+
+    // Captured = EMPTY and unreachable.
+    const cap = this.nextGen();
+    let total = 0;
+    for (let i = 0; i < this.n; i++) {
+      if (state[i] === EMPTY && tag[i] !== reach) {
+        tag[i] = cap;
+        dist[i] = -1;
+        total++;
+      }
+    }
+    if (total === 0) return { regions: [], total: 0, revealDuration: 0 };
+
+    // Mark trail cells so colour-link detection can ignore them.
+    const trailGen = this.nextGen();
+    for (const i of trail) tag2[i] = trailGen;
+
+    // Distance field from the trail into captured cells.
+    qh = qt = 0;
+    for (const i of trail) {
+      dist[i] = 0;
+      queue[qt++] = i;
+    }
+    qt = this.distBfs(qh, qt, cap);
+    // Any captured pocket not touching the trail pours from its own rim.
+    qh = qt = 0;
+    for (let i = 0; i < this.n; i++) {
+      if (tag[i] === cap && dist[i] < 0 && this.hasSolidNeighbour(i)) {
+        dist[i] = 0;
+        queue[qt++] = i;
+      }
+    }
+    this.distBfs(qh, qt, cap);
+
+    // Connected components for scoring and popups.
+    const regions: Region[] = [];
+    const done = this.nextGen();
+    for (let s = 0; s < this.n; s++) {
+      if (tag[s] !== cap || tag2[s] === done) continue;
+      tag2[s] = done;
+      let h = 0;
+      let tl = 0;
+      queue[tl++] = s;
+      let sx = 0;
+      let sy = 0;
+      let link = false;
+      while (h < tl) {
+        const i = queue[h++];
+        const cx = i % GW;
+        const cy = (i / GW) | 0;
+        sx += cx;
+        sy += cy;
+        const nb = [cx > 0 ? i - 1 : -1, cx < GW - 1 ? i + 1 : -1, cy > 0 ? i - GW : -1, cy < GH - 1 ? i + GW : -1];
+        for (const j of nb) {
+          if (j < 0) continue;
+          if (tag[j] === cap) {
+            if (tag2[j] !== done) {
+              tag2[j] = done;
+              queue[tl++] = j;
+            }
+          } else if (state[j] === SOLID && this.color[j] === colorIdx && tag2[j] !== trailGen) {
+            link = true;
+          }
+        }
+      }
+      regions.push({ cells: tl, cx: (sx / tl + 0.5) * CELL, cy: (sy / tl + 0.5) * CELL, link });
+    }
+
+    // Commit.
+    let maxReveal = 0;
+    for (let i = 0; i < this.n; i++) {
+      if (tag[i] !== cap) continue;
+      const d = Math.max(0, dist[i]);
+      const delay = 0.04 + Math.pow(d, 0.88) * REVEAL_PER_CELL;
+      state[i] = SOLID;
+      this.color[i] = colorIdx;
+      this.revealAt[i] = t + delay;
+      this.flashAt[i] = t + delay;
+      if (delay > maxReveal) maxReveal = delay;
+    }
+    this.solidInterior += total;
+    return { regions, total, revealDuration: maxReveal };
+  }
+
+  /**
+   * Level clear: every remaining open cell is flooded by the colours of the
+   * territory around it, spreading outward like ink bleeding through paper.
+   */
+  fillAll(t: number, fallbackColor: number): number {
+    const { state, queue, dist, color } = this;
+    const g = this.nextGen();
+    let qt = 0;
+    for (let i = 0; i < this.n; i++) {
+      if (state[i] === SOLID && color[i] !== 0 && this.hasEmptyNeighbour(i)) {
+        dist[i] = 0;
+        queue[qt++] = i;
+      }
+    }
+    if (qt === 0) {
+      for (let i = 0; i < this.n; i++) {
+        if (state[i] === SOLID && this.hasEmptyNeighbour(i)) {
+          color[i] = fallbackColor;
+          dist[i] = 0;
+          queue[qt++] = i;
+        }
+      }
+    }
+    let qh = 0;
+    let filled = 0;
+    while (qh < qt) {
+      const i = queue[qh++];
+      const cx = i % GW;
+      const nb = [cx > 0 ? i - 1 : -1, cx < GW - 1 ? i + 1 : -1, i >= GW ? i - GW : -1, i < this.n - GW ? i + GW : -1];
+      for (const j of nb) {
+        if (j < 0 || state[j] !== EMPTY || this.tag[j] === g) continue;
+        this.tag[j] = g;
+        dist[j] = dist[i] + 1;
+        color[j] = color[i];
+        queue[qt++] = j;
+      }
+    }
+    for (let k = 0; k < qt; k++) {
+      const i = queue[k];
+      if (state[i] !== EMPTY) continue;
+      state[i] = SOLID;
+      const delay = 0.05 + Math.pow(dist[i], 0.9) * REVEAL_PER_CELL * 1.2;
+      this.revealAt[i] = t + delay;
+      this.flashAt[i] = t + delay;
+      filled++;
+    }
+    this.solidInterior += filled;
+    return filled;
+  }
+
+  private visit(j: number, g: number, qt: number) {
+    if (this.state[j] === EMPTY && this.tag[j] !== g) {
+      this.tag[j] = g;
+      this.queue[qt++] = j;
+    }
+    return qt;
+  }
+
+  private distBfs(qh: number, qt: number, cap: number) {
+    const { queue, dist, tag } = this;
+    while (qh < qt) {
+      const i = queue[qh++];
+      const cx = i % GW;
+      const d = dist[i] + 1;
+      if (cx > 0 && tag[i - 1] === cap && dist[i - 1] < 0) (dist[i - 1] = d), (queue[qt++] = i - 1);
+      if (cx < GW - 1 && tag[i + 1] === cap && dist[i + 1] < 0) (dist[i + 1] = d), (queue[qt++] = i + 1);
+      if (i >= GW && tag[i - GW] === cap && dist[i - GW] < 0) (dist[i - GW] = d), (queue[qt++] = i - GW);
+      if (i < this.n - GW && tag[i + GW] === cap && dist[i + GW] < 0) (dist[i + GW] = d), (queue[qt++] = i + GW);
+    }
+    return qt;
+  }
+
+  private hasSolidNeighbour(i: number) {
+    const cx = i % GW;
+    const s = this.state;
+    return (
+      (cx > 0 && s[i - 1] === SOLID) ||
+      (cx < GW - 1 && s[i + 1] === SOLID) ||
+      (i >= GW && s[i - GW] === SOLID) ||
+      (i < this.n - GW && s[i + GW] === SOLID)
+    );
+  }
+
+  private hasEmptyNeighbour(i: number) {
+    const cx = i % GW;
+    const s = this.state;
+    return (
+      (cx > 0 && s[i - 1] === EMPTY) ||
+      (cx < GW - 1 && s[i + 1] === EMPTY) ||
+      (i >= GW && s[i - GW] === EMPTY) ||
+      (i < this.n - GW && s[i + GW] === EMPTY)
+    );
+  }
+
+  /** Find the nearest EMPTY cell to a point (used to rescue stuck wisps). */
+  nearestEmpty(x: number, y: number, maxR = 12): [number, number] | null {
+    const cx0 = Math.floor(x / CELL);
+    const cy0 = Math.floor(y / CELL);
+    for (let r = 0; r <= maxR; r++) {
+      let best = -1;
+      let bestD = Infinity;
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const cx = cx0 + dx;
+          const cy = cy0 + dy;
+          if (cx < 0 || cy < 0 || cx >= GW || cy >= GH) continue;
+          const i = cy * GW + cx;
+          if (this.state[i] !== EMPTY) continue;
+          const d = dx * dx + dy * dy;
+          if (d < bestD) (bestD = d), (best = i);
+        }
+      }
+      if (best >= 0) return this.cellCenter(best);
+    }
+    return null;
+  }
+
+  /**
+   * Pack the grid into two RGBA8 textures for the territory shader.
+   * field: R = solid coverage, G = wet ink, B = fresh flash
+   * color: premultiplied palette colour (A = has colour)
+   */
+  pack(t: number, field: Uint8Array, col: Uint8Array) {
+    const { state, revealAt, wetAt, fadeAt, flashAt, color } = this;
+    for (let i = 0, o = 0; i < this.n; i++, o += 4) {
+      const s = state[i];
+      let solid = 0;
+      let wet = 0;
+      let flash = 0;
+      if (s === SOLID) {
+        const a = (t - revealAt[i]) / 0.16;
+        solid = a <= 0 ? 0 : a >= 1 ? 1 : a;
+        const f = t - flashAt[i];
+        if (f >= 0 && f < 1) flash = (1 - f) * (1 - f);
+      } else if (s === WET) {
+        const a = (t - wetAt[i]) / 0.06;
+        wet = a <= 0 ? 0 : a >= 1 ? 1 : a;
+      } else {
+        const f = t - fadeAt[i];
+        if (f >= 0 && f < 0.45) wet = 1 - f / 0.45;
+      }
+      field[o] = (solid * 255) | 0;
+      field[o + 1] = (wet * 255) | 0;
+      field[o + 2] = (flash * 255) | 0;
+      field[o + 3] = 255;
+      if (solid > 0 || wet > 0) {
+        const c = PALETTE[color[i]];
+        col[o] = (c[0] * 255) | 0;
+        col[o + 1] = (c[1] * 255) | 0;
+        col[o + 2] = (c[2] * 255) | 0;
+        col[o + 3] = 255;
+      } else {
+        col[o] = col[o + 1] = col[o + 2] = col[o + 3] = 0;
+      }
+    }
+  }
+}

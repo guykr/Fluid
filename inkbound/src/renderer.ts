@@ -1,0 +1,589 @@
+import { ARENA_H, BAY_H, CELL, GH, GW, LAUNCHER_Y, MAX_BOUNCES, PALETTE, SHOT_RADIUS, STEP, WORLD_H, WORLD_W } from './config';
+import type { Game } from './game';
+import { clamp } from './math';
+import { P_GLOW } from './particles';
+import {
+  BACKGROUND_FS,
+  BLUR_FS,
+  BRIGHT_FS,
+  COMPOSITE_FS,
+  FULLSCREEN_VS,
+  SPRITE_FS,
+  SPRITE_VS,
+  TERRAIN_FS,
+  TERRAIN_VS,
+} from './shaders';
+
+const K_GLOW = 0;
+const K_BALL = 1;
+const K_WISP = 2;
+const K_DROP = 3;
+const K_RING = 4;
+const K_BARREL = 5;
+const K_DOT = 6;
+
+const FLOATS = 16;
+const MAX_SPRITES = 6000;
+const HUD_TOP = 64; // css px reserved for the HUD bar
+
+interface Target {
+  fb: WebGLFramebuffer;
+  tex: WebGLTexture;
+  w: number;
+  h: number;
+}
+
+type Uniforms = Record<string, WebGLUniformLocation | null>;
+
+interface Prog {
+  p: WebGLProgram;
+  u: Uniforms;
+}
+
+export interface View {
+  scale: number; // css px per world unit
+  offX: number; // css px
+  offY: number;
+  cssW: number;
+  cssH: number;
+  dpr: number;
+}
+
+export class Renderer {
+  readonly gl: WebGL2RenderingContext;
+  view: View = { scale: 1, offX: 0, offY: 0, cssW: 1, cssH: 1, dpr: 1 };
+  /** Multiplier on device pixel ratio; lowered automatically on slow GPUs. */
+  quality = 1;
+
+  private bg: Prog;
+  private terrain: Prog;
+  private sprite: Prog;
+  private bright: Prog;
+  private blur: Prog;
+  private composite: Prog;
+
+  private triVao: WebGLVertexArrayObject;
+  private quadVao: WebGLVertexArrayObject;
+  private spriteVao: WebGLVertexArrayObject;
+  private instBuf: WebGLBuffer;
+  private inst = new Float32Array(MAX_SPRITES * FLOATS);
+  private count = 0;
+
+  private fieldTex: WebGLTexture;
+  private colorTex: WebGLTexture;
+  private fieldData = new Uint8Array(GW * GH * 4);
+  private colorData = new Uint8Array(GW * GH * 4);
+
+  private scene!: Target;
+  private half!: [Target, Target];
+  private quarter!: [Target, Target];
+  private hdr: boolean;
+
+  private aimPts: number[] = [];
+  private aimMarks: number[] = [];
+  private rippleData = new Float32Array(32);
+  private wispData = new Float32Array(30);
+
+  constructor(readonly canvas: HTMLCanvasElement) {
+    const gl = canvas.getContext('webgl2', {
+      antialias: false,
+      alpha: false,
+      depth: false,
+      stencil: false,
+      premultipliedAlpha: false,
+      powerPreference: 'high-performance',
+      desynchronized: true,
+    });
+    if (!gl) throw new Error('WebGL2 is not available');
+    this.gl = gl;
+    this.hdr = !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float');
+
+    this.bg = this.program(FULLSCREEN_VS, BACKGROUND_FS);
+    this.terrain = this.program(TERRAIN_VS, TERRAIN_FS);
+    this.sprite = this.program(SPRITE_VS, SPRITE_FS);
+    this.bright = this.program(FULLSCREEN_VS, BRIGHT_FS);
+    this.blur = this.program(FULLSCREEN_VS, BLUR_FS);
+    this.composite = this.program(FULLSCREEN_VS, COMPOSITE_FS);
+
+    // fullscreen triangle
+    this.triVao = gl.createVertexArray()!;
+    gl.bindVertexArray(this.triVao);
+    const tb = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, tb);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+    // unit quad (0..1) for the terrain
+    this.quadVao = gl.createVertexArray()!;
+    gl.bindVertexArray(this.quadVao);
+    const qb = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, qb);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+    // instanced sprites
+    this.spriteVao = gl.createVertexArray()!;
+    gl.bindVertexArray(this.spriteVao);
+    const cb = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, cb);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    this.instBuf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, this.inst.byteLength, gl.DYNAMIC_DRAW);
+    for (let i = 0; i < 4; i++) {
+      gl.enableVertexAttribArray(1 + i);
+      gl.vertexAttribPointer(1 + i, 4, gl.FLOAT, false, FLOATS * 4, i * 16);
+      gl.vertexAttribDivisor(1 + i, 1);
+    }
+    gl.bindVertexArray(null);
+
+    this.fieldTex = this.dataTexture();
+    this.colorTex = this.dataTexture();
+
+    this.resize();
+  }
+
+  // ------------------------------------------------------------ setup helpers
+
+  private program(vs: string, fs: string): Prog {
+    const gl = this.gl;
+    const compile = (type: number, src: string) => {
+      const s = gl.createShader(type)!;
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+        throw new Error('Shader compile failed: ' + gl.getShaderInfoLog(s) + '\n' + src.split('\n').slice(0, 5).join('\n'));
+      }
+      return s;
+    };
+    const p = gl.createProgram()!;
+    gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
+    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('Program link failed: ' + gl.getProgramInfoLog(p));
+    const u: Uniforms = {};
+    const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) as number;
+    for (let i = 0; i < n; i++) {
+      const info = gl.getActiveUniform(p, i)!;
+      const name = info.name.replace(/\[0\]$/, '');
+      u[name] = gl.getUniformLocation(p, info.name);
+    }
+    return { p, u };
+  }
+
+  private dataTexture() {
+    const gl = this.gl;
+    const t = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, GW, GH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return t;
+  }
+
+  private target(w: number, h: number, old?: Target): Target {
+    const gl = this.gl;
+    if (old) {
+      gl.deleteFramebuffer(old.fb);
+      gl.deleteTexture(old.tex);
+    }
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    if (this.hdr) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fb = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE && this.hdr) {
+      // half float targets not renderable after all: fall back to 8-bit
+      this.hdr = false;
+      gl.deleteFramebuffer(fb);
+      gl.deleteTexture(tex);
+      return this.target(w, h);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return { fb, tex, w, h };
+  }
+
+  resize() {
+    const cssW = Math.max(1, window.innerWidth);
+    const cssH = Math.max(1, window.innerHeight);
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // keep the pixel count sane on very large displays
+    const maxPixels = 4.2e6;
+    if (cssW * cssH * dpr * dpr > maxPixels) dpr = Math.sqrt(maxPixels / (cssW * cssH));
+    dpr *= this.quality;
+    const w = Math.round(cssW * dpr);
+    const h = Math.round(cssH * dpr);
+    this.canvas.width = w;
+    this.canvas.height = h;
+    this.canvas.style.width = cssW + 'px';
+    this.canvas.style.height = cssH + 'px';
+
+    const margin = cssW < 500 ? 8 : 20;
+    const availW = cssW - margin * 2;
+    const availH = cssH - HUD_TOP - margin;
+    const scale = Math.min(availW / WORLD_W, availH / WORLD_H);
+    this.view = {
+      scale,
+      offX: (cssW - WORLD_W * scale) / 2,
+      offY: HUD_TOP + (availH - WORLD_H * scale) / 2,
+      cssW,
+      cssH,
+      dpr,
+    };
+
+    this.scene = this.target(w, h, this.scene);
+    const hw = Math.max(1, w >> 1);
+    const hh = Math.max(1, h >> 1);
+    const qw = Math.max(1, w >> 2);
+    const qh = Math.max(1, h >> 2);
+    this.half = [this.target(hw, hh, this.half?.[0]), this.target(hw, hh, this.half?.[1])];
+    this.quarter = [this.target(qw, qh, this.quarter?.[0]), this.target(qw, qh, this.quarter?.[1])];
+  }
+
+  screenToWorld(clientX: number, clientY: number): [number, number] {
+    const r = this.canvas.getBoundingClientRect();
+    const v = this.view;
+    return [(clientX - r.left - v.offX) / v.scale, (clientY - r.top - v.offY) / v.scale];
+  }
+
+  worldToScreen(x: number, y: number): [number, number] {
+    const v = this.view;
+    return [v.offX + x * v.scale, v.offY + y * v.scale];
+  }
+
+  // ------------------------------------------------------------ sprite batch
+
+  private push(
+    x: number,
+    y: number,
+    size: number,
+    kind: number,
+    r: number,
+    g: number,
+    b: number,
+    a: number,
+    dx = 1,
+    dy = 0,
+    stretch = 0,
+    add = 0,
+    p0 = 0,
+    p1 = 0,
+    p2 = 0,
+  ) {
+    if (this.count >= MAX_SPRITES) return;
+    const o = this.count++ * FLOATS;
+    const d = this.inst;
+    d[o] = x;
+    d[o + 1] = y;
+    d[o + 2] = size;
+    d[o + 3] = kind;
+    d[o + 4] = r;
+    d[o + 5] = g;
+    d[o + 6] = b;
+    d[o + 7] = a;
+    d[o + 8] = dx;
+    d[o + 9] = dy;
+    d[o + 10] = stretch;
+    d[o + 11] = add;
+    d[o + 12] = p0;
+    d[o + 13] = p1;
+    d[o + 14] = p2;
+    d[o + 15] = 0;
+  }
+
+  private glow(x: number, y: number, size: number, c: readonly number[], a: number) {
+    this.push(x, y, size, K_GLOW, c[0], c[1], c[2], a, 1, 0, 0, 1);
+  }
+
+  // ------------------------------------------------------------ frame
+
+  render(game: Game, alpha: number) {
+    const gl = this.gl;
+    const t = game.t + (game.paused ? 0 : alpha * STEP);
+    const v = this.view;
+    const W = this.canvas.width;
+    const H = this.canvas.height;
+
+    // world -> clip transform, with screen shake
+    const tr = game.trauma * game.trauma;
+    const shX = tr * 13 * (Math.sin(t * 47.3) * 0.6 + Math.sin(t * 29.7 + 1.3) * 0.4);
+    const shY = tr * 13 * (Math.sin(t * 41.1 + 2.1) * 0.6 + Math.sin(t * 33.9 + 0.4) * 0.4);
+    const sx = (2 * v.scale * v.dpr) / W;
+    const sy = (-2 * v.scale * v.dpr) / H;
+    const ox = (2 * (v.offX + shX * v.scale) * v.dpr) / W - 1;
+    const oy = 1 - (2 * (v.offY + shY * v.scale) * v.dpr) / H;
+
+    // ripples & wisps for shaders
+    this.rippleData.fill(0);
+    const rs = game.ripples.slice(-8);
+    rs.forEach((r, i) => this.rippleData.set([r.x, r.y, r.t0, r.amp], i * 4));
+    this.wispData.fill(0);
+    game.wisps.slice(0, 10).forEach((w, i) => {
+      const born = clamp((t - w.born) / 0.4, 0, 1);
+      this.wispData.set([w.px + (w.x - w.px) * alpha, w.py + (w.y - w.py) * alpha, born * (0.6 + w.hot)], i * 3);
+    });
+
+    // upload territory
+    game.grid.pack(t, this.fieldData, this.colorData);
+    gl.bindTexture(gl.TEXTURE_2D, this.fieldTex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, GW, GH, gl.RGBA, gl.UNSIGNED_BYTE, this.fieldData);
+    gl.bindTexture(gl.TEXTURE_2D, this.colorTex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, GW, GH, gl.RGBA, gl.UNSIGNED_BYTE, this.colorData);
+
+    // ---- scene pass
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.scene.fb);
+    gl.viewport(0, 0, W, H);
+    gl.disable(gl.BLEND);
+
+    // background
+    gl.useProgram(this.bg.p);
+    gl.uniform2f(this.bg.u.uScale, sx, sy);
+    gl.uniform2f(this.bg.u.uOffset, ox, oy);
+    gl.uniform1f(this.bg.u.uTime, t);
+    gl.uniform2f(this.bg.u.uArena, WORLD_W, ARENA_H);
+    gl.uniform1f(this.bg.u.uBayH, BAY_H);
+    gl.uniform1f(this.bg.u.uPx, 1 / (v.scale * v.dpr));
+    gl.uniform4fv(this.bg.u.uRipples, this.rippleData);
+    gl.uniform3fv(this.bg.u.uWisps, this.wispData);
+    gl.bindVertexArray(this.triVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // territory
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(this.terrain.p);
+    gl.uniform2f(this.terrain.u.uScale, sx, sy);
+    gl.uniform2f(this.terrain.u.uOffset, ox, oy);
+    gl.uniform2f(this.terrain.u.uArena, WORLD_W, ARENA_H);
+    gl.uniform2f(this.terrain.u.uGrid, GW, GH);
+    gl.uniform1f(this.terrain.u.uCell, CELL);
+    gl.uniform1f(this.terrain.u.uTime, t);
+    gl.uniform3f(this.terrain.u.uWipe, WORLD_W / 2, ARENA_H / 2, game.wipeRadius);
+    gl.uniform4fv(this.terrain.u.uRipples, this.rippleData);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.fieldTex);
+    gl.uniform1i(this.terrain.u.uField, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.colorTex);
+    gl.uniform1i(this.terrain.u.uColor, 1);
+    gl.bindVertexArray(this.quadVao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.activeTexture(gl.TEXTURE0);
+
+    // sprites
+    this.count = 0;
+    this.buildSprites(game, alpha, t);
+    if (this.count > 0) {
+      gl.useProgram(this.sprite.p);
+      gl.uniform2f(this.sprite.u.uScale, sx, sy);
+      gl.uniform2f(this.sprite.u.uOffset, ox, oy);
+      gl.uniform1f(this.sprite.u.uTime, t);
+      gl.bindVertexArray(this.spriteVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.instBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.inst, 0, this.count * FLOATS);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
+    }
+    gl.disable(gl.BLEND);
+
+    // ---- bloom
+    gl.bindVertexArray(this.triVao);
+    const [hA, hB] = this.half;
+    const [qA, qB] = this.quarter;
+    this.pass(this.bright, hA, this.scene.tex, (u) => this.gl.uniform2f(u.uTexel, 0.5 / W, 0.5 / H));
+    this.pass(this.blur, hB, hA.tex, (u) => this.gl.uniform2f(u.uDir, 1 / hA.w, 0));
+    this.pass(this.blur, hA, hB.tex, (u) => this.gl.uniform2f(u.uDir, 0, 1 / hA.h));
+    this.pass(this.blur, qA, hA.tex, (u) => this.gl.uniform2f(u.uDir, 1.5 / hA.w, 0));
+    this.pass(this.blur, qB, qA.tex, (u) => this.gl.uniform2f(u.uDir, 0, 1.5 / qA.h));
+    this.pass(this.blur, qA, qB.tex, (u) => this.gl.uniform2f(u.uDir, 2.5 / qA.w, 0));
+    this.pass(this.blur, qB, qA.tex, (u) => this.gl.uniform2f(u.uDir, 0, 2.5 / qA.h));
+
+    // ---- composite
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, W, H);
+    gl.useProgram(this.composite.p);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.scene.tex);
+    gl.uniform1i(this.composite.u.uScene, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, hA.tex);
+    gl.uniform1i(this.composite.u.uBloom, 1);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, qB.tex);
+    gl.uniform1i(this.composite.u.uBloom2, 2);
+    gl.uniform1f(this.composite.u.uTime, t);
+    const flash = game.phase === 'clearing' ? Math.max(0, 0.18 - game.phaseTime * 0.25) : 0;
+    gl.uniform1f(this.composite.u.uFlash, flash);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
+  private pass(prog: Prog, dst: Target, src: WebGLTexture, set: (u: Uniforms) => void) {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fb);
+    gl.viewport(0, 0, dst.w, dst.h);
+    gl.useProgram(prog.p);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, src);
+    gl.uniform1i(prog.u.uTex, 0);
+    gl.uniform2f(prog.u.uScale, 1, 1);
+    gl.uniform2f(prog.u.uOffset, 0, 0);
+    set(prog.u);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  private buildSprites(game: Game, alpha: number, t: number) {
+    const L = game.launcher;
+    const cur = PALETTE[game.queue[0]];
+    const playing = game.phase === 'playing' || game.phase === 'title';
+
+    // ---- aiming guide
+    if (playing && !game.shot && !game.wipe && game.phase === 'playing') {
+      game.predict(this.aimPts, this.aimMarks);
+      const pts = this.aimPts;
+      for (let i = 0; i < pts.length; i += 3) {
+        const d = pts[i + 2];
+        const fade = clamp(1.15 - d / 2400, 0.3, 1);
+        const pulse = 0.5 + 0.5 * Math.sin((d - t * 300) * 0.045);
+        this.push(pts[i], pts[i + 1], 2.6 + pulse * 1.2, K_DOT, cur[0] * 1.5, cur[1] * 1.5, cur[2] * 1.5, (0.75 + 0.5 * pulse) * fade, 1, 0, 0, 1);
+        if (pulse > 0.85) this.glow(pts[i], pts[i + 1], 12, cur, 0.35 * fade);
+      }
+      const m = this.aimMarks;
+      for (let i = 0; i < m.length; i += 3) {
+        const kind = m[i + 2];
+        if (kind === 2) {
+          const p = 0.5 + 0.5 * Math.sin(t * 6);
+          this.push(m[i], m[i + 1], 11 + p * 3, K_RING, cur[0], cur[1], cur[2], 0.9, 1, 0, 0, 1, 0.22);
+          this.glow(m[i], m[i + 1], 26, cur, 0.5);
+        } else if (kind === 1) {
+          this.push(m[i], m[i + 1], 7, K_RING, 1, 1, 1, 0.55, 1, 0, 0, 1, 0.3);
+        }
+      }
+    }
+
+    // ---- pegs
+    for (const p of game.pegs) {
+      if (p.popped) continue;
+      const b = clamp((t - p.born) / 0.5, 0, 1);
+      if (b <= 0) continue;
+      const pop = b < 1 ? 1 - Math.pow(1 - b, 3) * Math.cos(b * 9) : 1; // elastic pop-in
+      let s = p.r * pop * (1 + p.wob * 0.08);
+      let warn = 0;
+      if (p.absorbedAt >= 0) {
+        const k = clamp(1 - (p.absorbedAt - t) / 0.4, 0, 1);
+        s *= 1 + k * 0.3;
+        warn = k;
+      }
+      this.glow(p.x, p.y, s * 2.6, [0.5, 0.6, 1.0], 0.12 + p.flash * 0.6 + warn * 0.5);
+      this.push(p.x, p.y, s, K_BALL, 0.55, 0.6, 0.85, 1, 1, 0, 0, 0, p.flash + warn);
+    }
+
+    // ---- particles
+    const P = game.particles;
+    for (let i = 0; i < P.count; i++) {
+      const life = P.life[i] / P.maxLife[i];
+      const c = [P.r[i], P.g[i], P.b[i]];
+      if (P.kind[i] === P_GLOW) {
+        const s = P.size[i] * (0.4 + 0.6 * life) * 2.2;
+        this.push(P.x[i], P.y[i], s, K_GLOW, c[0] * 1.6, c[1] * 1.6, c[2] * 1.6, life, 1, 0, 0, 1);
+      } else {
+        const vx = P.vx[i];
+        const vy = P.vy[i];
+        const sp = Math.hypot(vx, vy);
+        const s = P.size[i] * Math.min(1, life * 3);
+        this.push(P.x[i], P.y[i], s, K_DROP, c[0], c[1], c[2], 1, vx, vy, Math.min(sp / 220, 1.6));
+      }
+    }
+
+    // ---- wisps
+    for (const w of game.wisps) {
+      const b = clamp((t - w.born) / 0.45, 0, 1);
+      if (b <= 0) continue;
+      const pop = 1 - Math.pow(1 - b, 3) * Math.cos(b * 8);
+      const x = w.px + (w.x - w.px) * alpha;
+      const y = w.py + (w.y - w.py) * alpha;
+      let s = (w.r / 0.42) * pop;
+      if (w.popAt >= 0) {
+        const k = clamp(1 - (w.popAt - t) / 0.35, 0, 1);
+        s *= 1 + k * 0.5;
+      }
+      const tint = [0.75 + w.hot * 0.25, 0.9 - w.hot * 0.3, 1.0 - w.hot * 0.3];
+      this.glow(x, y, s * 2.4, tint, 0.22 + w.hot * 0.6);
+      this.push(x, y, s, K_WISP, tint[0], tint[1], tint[2], 1, w.defX, w.defY, w.def, 0, w.seed, 1, w.hot);
+      // two motes orbiting each wisp
+      for (let k = 0; k < 2; k++) {
+        const a = t * (2.2 + k * 0.9) * (k ? -1 : 1) + w.seed * 3 + k * Math.PI;
+        const rr = w.r * (1.55 + 0.25 * Math.sin(t * 1.7 + k + w.seed)) * pop;
+        const mx = x + Math.cos(a) * rr;
+        const my = y + Math.sin(a) * rr * 0.8;
+        this.push(mx, my, 2.2, K_DOT, 0.9, 0.97, 1.2, 0.9, 1, 0, 0, 1);
+        this.glow(mx, my, 10, tint, 0.35);
+      }
+    }
+
+    // ---- shot
+    const sh = game.shot;
+    if (sh) {
+      const x = sh.px + (sh.x - sh.px) * alpha;
+      const y = sh.py + (sh.y - sh.py) * alpha;
+      const c = PALETTE[sh.color];
+      this.glow(x, y, 46, c, 0.75);
+      this.push(x, y, SHOT_RADIUS, K_DROP, c[0], c[1], c[2], 1, sh.vx, sh.vy, 0.9);
+    }
+
+    // ---- launcher
+    const lx = L.x;
+    const ly = LAUNCHER_Y;
+    const dx = Math.cos(L.angle);
+    const dy = Math.sin(L.angle);
+    const rec = L.recoil * 0.04;
+    const ready = game.canFire() && game.phase === 'playing';
+    const barrelLen = 16;
+    const bx = lx + dx * (barrelLen + rec);
+    const by = ly + dy * (barrelLen + rec);
+    this.glow(lx, ly, 70, cur, ready ? 0.3 : 0.12);
+    this.push(bx, by, 7.5, K_BARREL, 0.32, 0.35, 0.5, 1, dx, dy, 2.2);
+    this.push(lx, ly + 2, 21, K_BALL, 0.24, 0.26, 0.4, 1);
+    const orbPulse = ready ? 1 + Math.sin(t * 5) * 0.06 : 0.85;
+    this.push(lx, ly, 10 * orbPulse, K_BALL, cur[0], cur[1], cur[2], 1, 1, 0, 0, 0, ready ? 0.15 : 0);
+    this.glow(lx, ly, 26, cur, ready ? 0.7 : 0.3);
+    if (ready) {
+      const muzzleX = lx + dx * (barrelLen * 2.2 + 8 + rec);
+      const muzzleY = ly + dy * (barrelLen * 2.2 + 8 + rec);
+      this.push(muzzleX, muzzleY, SHOT_RADIUS, K_DROP, cur[0], cur[1], cur[2], 1, dx, dy, 0.25);
+      this.glow(muzzleX, muzzleY, 30, cur, 0.6);
+    }
+
+    // ---- bay: bounce selector (left) and colour queue (right)
+    const bayY = ARENA_H + BAY_H * 0.58;
+    for (let i = 0; i <= MAX_BOUNCES; i++) {
+      const px = 40 + i * 30;
+      const on = i <= game.bounces;
+      const active = i === game.bounces;
+      if (i === 0) {
+        this.push(px, bayY, 7, K_RING, 0.7, 0.75, 1, on ? 0.9 : 0.35, 1, 0, 0, 1, 0.28);
+      } else {
+        this.push(px, bayY, active ? 9 : 7, on ? K_DOT : K_RING, 0.75, 0.82, 1, on ? 0.95 : 0.35, 1, 0, 0, on ? 0 : 1, 0.3);
+      }
+      if (active) this.glow(px, bayY, 34, [0.6, 0.7, 1], 0.45);
+    }
+    for (let i = 1; i < game.queue.length; i++) {
+      const c = PALETTE[game.queue[i]];
+      const px = WORLD_W - 40 - (game.queue.length - 1 - i) * 34;
+      const s = i === 1 ? 12 : 9;
+      this.glow(px, bayY, s * 3, c, 0.35);
+      this.push(px, bayY, s, K_BALL, c[0], c[1], c[2], 1);
+    }
+  }
+}
