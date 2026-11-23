@@ -24,6 +24,13 @@ export const SHOT_MAX_AGE = 7;
 
 // Wisps
 export const WISP_RADIUS = 13;
+// Sealing a wisp in with ink of its own colour pops it.
+export const POP_POINTS = 250;
+// ...but only once it is trapped in a small pocket (fraction of the board's interior)
+export const POP_POCKET = 0.25;
+export const ALL_POPPED_BONUS = 1000;
+export const QUEUE_MATCH = 0.6; // chance the ink queue deals a colour a live wisp wears
+
 // A shot that strikes a wisp shoves it aside instead of splashing.
 export const KNOCK_SPEED = 620; // launch speed of a knocked wisp
 export const KNOCK_TIME = 0.7; // seconds before it settles back to cruising speed
@@ -71,6 +78,7 @@ export interface LevelSpec {
   spinners: number; // rotating bars
   wells: number; // gravity wells that bend shots and pull wisps
   powerups: number; // orbs on the board at once (0 = none this level)
+  colors: number; // ink colours in play (wisps wear them; the queue deals them)
   target: number; // fraction of the interior to capture
 }
 
@@ -92,12 +100,14 @@ export function levelSpec(level: number): LevelSpec {
     spinners: level >= 7 ? Math.min(1 + Math.floor((level - 7) / 3), 3) : 0,
     wells: level >= 9 ? Math.min(1 + Math.floor((level - 9) / 4), 2) : 0,
     powerups: level >= 3 ? (level >= 5 ? 2 : 1) : 0,
+    colors: Math.min(2 + Math.floor(level / 3), INK_COLORS.length),
     target: Math.min(0.7 + (level - 1) * 0.012, 0.85),
   };
 }
 
 /** First level each mechanic appears on, with the intro shown that level. */
 export const INTROS: Record<number, { title: string; text: string }> = {
+  1: { title: 'Match to pop', text: 'Trap a wisp in a small pocket with ink of its own color to pop it' },
   2: { title: 'Pegs', text: 'Shots bounce off pegs. Pegs you seal in pay +150' },
   3: { title: 'Power orbs', text: 'Seal an orb inside your ink to claim it' },
   4: { title: 'Bumpers', text: 'Gold bumpers fling wisps away and pay +25 per hit' },

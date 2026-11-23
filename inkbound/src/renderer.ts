@@ -44,9 +44,10 @@ const BUMPER = [1.0, 0.7, 0.22];
 const SPINNER_CORE = [0.45, 0.95, 1.0];
 const WELL_COLOR = [0.85, 0.35, 1.0];
 const ICE = [0.7, 0.9, 1.0];
-// core colour and halo colour for each wisp kind
-const WISP_CORE: Record<WispKind, number[]> = { normal: [0.35, 0.55, 1.0], hunter: [1.0, 0.3, 0.32], eater: [0.45, 1.0, 0.35] };
-const WISP_HALO: Record<WispKind, number[]> = { normal: [0.75, 0.9, 1.0], hunter: [1.0, 0.55, 0.5], eater: [0.65, 1.0, 0.5] };
+// Wisps wear an ink colour; their kind shows in their shape and the colour of their motes.
+const WISP_NEUTRAL = [0.35, 0.55, 1.0];
+const MOTE: Record<WispKind, number[]> = { normal: [0.85, 0.92, 1.0], hunter: [1.0, 0.35, 0.35], eater: [0.5, 1.0, 0.4] };
+const WISP_STYLE: Record<WispKind, number> = { normal: 0, hunter: 1, eater: 2 };
 const MAX_SPRITES = 6000;
 const HUD_TOP = 64; // css px reserved for the HUD bar
 
@@ -320,6 +321,7 @@ export class Renderer {
     p0 = 0,
     p1 = 0,
     p2 = 0,
+    p3 = 0,
   ) {
     if (this.count >= MAX_SPRITES) return;
     const o = this.count++ * FLOATS;
@@ -339,7 +341,7 @@ export class Renderer {
     d[o + 12] = p0;
     d[o + 13] = p1;
     d[o + 14] = p2;
-    d[o + 15] = 0;
+    d[o + 15] = p3;
   }
 
   private glow(x: number, y: number, size: number, c: readonly number[], a: number) {
@@ -678,6 +680,8 @@ export class Renderer {
     }
 
     // ---- wisps
+    // the colour that can pop wisps right now: the shot in flight, or the loaded ink
+    const popColor = game.shot ? game.shot.color : game.phase === 'playing' ? game.queue[0] : -1;
     for (const w of game.wisps) {
       const b = clamp((t - w.born) / 0.45, 0, 1);
       if (b <= 0) continue;
@@ -685,31 +689,59 @@ export class Renderer {
       const x = w.px + (w.x - w.px) * alpha;
       const y = w.py + (w.y - w.py) * alpha;
       let s = (w.r / 0.42) * pop;
+      let sealed = 0;
       if (w.popAt >= 0) {
         const k = clamp(1 - (w.popAt - t) / 0.35, 0, 1);
         s *= 1 + k * 0.5;
+        sealed = k;
       }
       const frz = clamp((game.freezeUntil - t) / 0.6, 0, 1) * 0.65;
-      const core = WISP_CORE[w.kind];
-      const halo = WISP_HALO[w.kind];
+      const core = w.color > 0 ? PALETTE[w.color] : WISP_NEUTRAL;
       const tint = this.tint;
-      for (let k = 0; k < 3; k++) tint[k] = halo[k] + (ICE[k] - halo[k]) * frz;
+      for (let k = 0; k < 3; k++) {
+        const halo = core[k] + (1 - core[k]) * 0.45;
+        tint[k] = halo + (ICE[k] - halo) * frz;
+      }
       const cr = core[0] + (ICE[0] - core[0]) * frz;
       const cg = core[1] + (ICE[1] - core[1]) * frz;
       const cb = core[2] + (ICE[2] - core[2]) * frz;
-      // a locked-on hunter stretches along its velocity; otherwise jelly squash
+      // a locked-on hunter stretches along its velocity, an eater faces its
+      // heading (its mouth); otherwise jelly squash
       let dx = w.defX;
       let dy = w.defY;
       let st = w.def;
-      if (w.hunting > 0.05 && Math.abs(w.def) < 0.08) {
+      if (w.kind === 'eater') {
+        dx = w.vx;
+        dy = w.vy;
+      } else if (w.hunting > 0.05 && Math.abs(w.def) < 0.08) {
         dx = w.vx;
         dy = w.vy;
         st = 0.28 * w.hunting;
       }
       const wob = w.kind === 'hunter' ? 1.8 : w.kind === 'eater' ? 0.6 : 1;
-      this.glow(x, y, s * 2.4, tint, 0.22 + w.hot * 0.6 + w.hunting * 0.25);
-      this.push(x, y, s, K_WISP, cr, cg, cb, 1, dx, dy, st, 0, w.seed, wob * (1 - frz * 0.7), w.hot);
-      // two motes orbiting each wisp
+      this.glow(x, y, s * 2.4, tint, 0.22 + w.hot * 0.6 + w.hunting * 0.25 + sealed * 0.6);
+      // a pulsing ring marks wisps the current ink can pop
+      if (w.color === popColor && w.popAt < 0 && b >= 1) {
+        const pulse = 0.5 + 0.5 * Math.sin(t * 5 + w.seed);
+        this.push(
+          x,
+          y,
+          w.r * (1.75 + 0.15 * pulse),
+          K_RING,
+          core[0] * 1.4,
+          core[1] * 1.4,
+          core[2] * 1.4,
+          0.45 + 0.4 * pulse,
+          1,
+          0,
+          0,
+          1,
+          0.13,
+        );
+      }
+      this.push(x, y, s, K_WISP, cr, cg, cb, 1, dx, dy, st, 0, w.seed, wob * (1 - frz * 0.7), w.hot, WISP_STYLE[w.kind]);
+      // motes orbiting each wisp, coloured by kind
+      const mote = MOTE[w.kind];
       const motes = w.kind === 'eater' ? 3 : 2;
       const spin = (w.kind === 'hunter' ? 1.8 : 1) * (1 - frz * 0.7);
       for (let k = 0; k < motes; k++) {
@@ -717,8 +749,8 @@ export class Renderer {
         const rr = w.r * (1.55 + 0.25 * Math.sin(t * 1.7 + k + w.seed)) * pop;
         const mx = x + Math.cos(a) * rr;
         const my = y + Math.sin(a) * rr * 0.8;
-        this.push(mx, my, 2.2, K_DOT, tint[0] * 1.2, tint[1] * 1.2, tint[2] * 1.2, 0.9, 1, 0, 0, 1);
-        this.glow(mx, my, 10, tint, 0.35);
+        this.push(mx, my, 2.2, K_DOT, mote[0] * 1.2, mote[1] * 1.2, mote[2] * 1.2, 0.9, 1, 0, 0, 1);
+        this.glow(mx, my, 10, mote, 0.35);
       }
     }
 

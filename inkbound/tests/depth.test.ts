@@ -18,7 +18,8 @@ function setup(level: number, wispX = 500, wispY = 450) {
   g.orbs = [];
   g.wisps.length = 1;
   const w = g.wisps[0];
-  Object.assign(w, { x: wispX, y: wispY, px: wispX, py: wispY, vx: 0, vy: 0, speed: 0.001, born: 0, kind: 'normal' });
+  // colour 0 matches no ink, so these tests are not about popping
+  Object.assign(w, { x: wispX, y: wispY, px: wispX, py: wispY, vx: 0, vy: 0, speed: 0.001, born: 0, kind: 'normal', color: 0 });
   g.placeLauncher(300, ARENA_H);
   return { g, w };
 }
@@ -166,6 +167,102 @@ describe('knockback', () => {
     Object.assign(w, { x: 330, y: 500, vx: -200, vy: 0, speed: 200 });
     run(g, 0.5);
     expect(g.lives).toBe(lives - 1);
+  });
+});
+
+describe('match to pop', () => {
+  /** Level 3 with two parked wisps: `a` far left, `b` on the right. */
+  function two(colorA: number, colorB: number) {
+    const { g, w: a } = setup(3, 60, 450);
+    const b = { ...a, x: 450, y: 450, px: 450, py: 450, seed: 1 };
+    g.wisps.push(b);
+    a.color = colorA;
+    b.color = colorB;
+    return { g, a, b };
+  }
+  /** Fire straight up from x: x = 120 cuts off a strip of about 19% of the board, x = 300 halves it. */
+  function fireColor(g: Game, color: number, x = 120) {
+    g.queue[0] = color;
+    g.placeLauncher(x, ARENA_H);
+    fireUp(g, x);
+    run(g, 3);
+  }
+
+  it('a wisp trapped in a small pocket with its own colour pops, and the pocket floods', () => {
+    const { g, a, b } = two(2, 4);
+    const score = g.score;
+    fireColor(g, 2);
+    expect(g.wisps).not.toContain(a); // popped and removed
+    expect(g.wisps).toContain(b);
+    expect(g.grid.stateAt(60, 450)).not.toBe(EMPTY);
+    expect(g.grid.stateAt(450, 450)).toBe(EMPTY);
+    expect(g.score).toBeGreaterThanOrEqual(score + 250);
+  });
+
+  it('does not pop in a big pocket, and says why', () => {
+    const { g, a } = two(2, 4);
+    Object.assign(a, { x: 150, px: 150 });
+    g.queue[0] = 2;
+    g.placeLauncher(300, ARENA_H);
+    fireUp(g, 300); // halves the board: a's pocket is ~50%
+    let hint = false;
+    for (let i = 0; i < 120 * 3; i++) {
+      g.step(STEP);
+      if (g.events.some((e) => e.type === 'popup' && e.text === 'TRAP IT SMALLER')) hint = true;
+      g.events.length = 0;
+    }
+    expect(hint).toBe(true);
+    expect(g.wisps).toContain(a);
+    expect(a.popAt).toBeLessThan(0);
+    expect(g.grid.stateAt(150, 450)).toBe(EMPTY);
+  });
+
+  it('does not pop while another colour shares its pocket', () => {
+    const { g, a, b } = two(2, 4);
+    Object.assign(b, { x: 90, px: 90, y: 600, py: 600 }); // same strip as a
+    g.spec.target = 0.99; // the empty right side floods; don't let that end the level
+    fireColor(g, 2);
+    expect(g.wisps).toContain(a);
+    expect(a.popAt).toBeLessThan(0);
+    expect(g.grid.stateAt(60, 450)).toBe(EMPTY);
+  });
+
+  it('popping the last wisp clears the level', () => {
+    const { g, b } = two(2, 4);
+    g.wisps = g.wisps.filter((w) => w !== b);
+    fireColor(g, 2);
+    expect(g.allPopped).toBe(true);
+    expect(['clearing', 'cleared']).toContain(g.phase);
+  });
+
+  it('level 1 is not won by the first matching shot', () => {
+    const g = new Game();
+    g.setupLevel(1, false);
+    g.phase = 'playing' as Game['phase'];
+    const w = g.wisps[0];
+    Object.assign(w, { x: 450, y: 450, px: 450, py: 450, vx: 0, vy: 0, speed: 0.001, born: 0 });
+    g.queue[0] = w.color;
+    g.placeLauncher(300, ARENA_H);
+    fireUp(g, 300);
+    run(g, 3);
+    expect(g.phase).toBe('playing');
+    expect(g.wisps).toContain(w);
+    expect(g.grid.fraction()).toBeLessThan(0.6);
+  });
+
+  it('deals mostly colours that live wisps wear', () => {
+    const g = new Game();
+    g.setupLevel(9, false);
+    g.wisps.length = 1;
+    g.wisps[0].color = g.levelColors[0];
+    let hits = 0;
+    for (let i = 0; i < 400; i++) {
+      g.queue.length = 0;
+      g.queue.push((g as unknown as { randomInk(): number }).randomInk());
+      if (g.queue[0] === g.levelColors[0]) hits++;
+      expect(g.levelColors).toContain(g.queue[0]);
+    }
+    expect(hits / 400).toBeGreaterThan(0.5);
   });
 });
 

@@ -8,7 +8,6 @@ export interface Region {
   cells: number;
   cx: number; // centroid, world units
   cy: number;
-  link: boolean; // touches existing territory of the same colour
 }
 
 export interface CaptureResult {
@@ -250,6 +249,34 @@ export class Grid {
   }
 
   /**
+   * Size (in cells) of the open pocket containing cell `start`, counting no
+   * further than `limit + 1`. Returns 0 if `start` is not open.
+   */
+  pocketSize(start: number, limit: number): number {
+    const { state, queue, tag } = this;
+    if (start < 0 || state[start] !== EMPTY) return 0;
+    const g = this.nextGen();
+    tag[start] = g;
+    queue[0] = start;
+    let qh = 0;
+    let qt = 1;
+    while (qh < qt && qt <= limit) {
+      const i = queue[qh++];
+      const cx = i % GW;
+      const nb0 = cx > 0 ? i - 1 : -1;
+      const nb1 = cx < GW - 1 ? i + 1 : -1;
+      const nb2 = i >= GW ? i - GW : -1;
+      const nb3 = i < this.n - GW ? i + GW : -1;
+      for (const j of [nb0, nb1, nb2, nb3]) {
+        if (j < 0 || state[j] !== EMPTY || tag[j] === g) continue;
+        tag[j] = g;
+        queue[qt++] = j;
+      }
+    }
+    return qt;
+  }
+
+  /**
    * Flood fill from every wisp; every EMPTY cell no wisp can reach is
    * captured and painted with `colorIdx`. The reveal time of each captured
    * cell grows with its distance from the trail so the colour pours out of
@@ -287,10 +314,6 @@ export class Grid {
     }
     if (total === 0) return { regions: [], total: 0, revealDuration: 0 };
 
-    // Mark trail cells so colour-link detection can ignore them.
-    const trailGen = this.nextGen();
-    for (const i of trail) tag2[i] = trailGen;
-
     // Distance field from the trail into captured cells.
     qh = qt = 0;
     for (const i of trail) {
@@ -319,7 +342,6 @@ export class Grid {
       queue[tl++] = s;
       let sx = 0;
       let sy = 0;
-      let link = false;
       while (h < tl) {
         const i = queue[h++];
         const cx = i % GW;
@@ -329,17 +351,13 @@ export class Grid {
         const nb = [cx > 0 ? i - 1 : -1, cx < GW - 1 ? i + 1 : -1, cy > 0 ? i - GW : -1, cy < GH - 1 ? i + GW : -1];
         for (const j of nb) {
           if (j < 0) continue;
-          if (tag[j] === cap) {
-            if (tag2[j] !== done) {
-              tag2[j] = done;
-              queue[tl++] = j;
-            }
-          } else if (state[j] === SOLID && this.color[j] === colorIdx && tag2[j] !== trailGen) {
-            link = true;
+          if (tag[j] === cap && tag2[j] !== done) {
+            tag2[j] = done;
+            queue[tl++] = j;
           }
         }
       }
-      regions.push({ cells: tl, cx: (sx / tl + 0.5) * CELL, cy: (sy / tl + 0.5) * CELL, link });
+      regions.push({ cells: tl, cx: (sx / tl + 0.5) * CELL, cy: (sy / tl + 0.5) * CELL });
     }
 
     // Commit.

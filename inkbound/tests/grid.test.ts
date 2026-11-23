@@ -69,16 +69,6 @@ describe('Grid', () => {
     expect(far).toBeGreaterThan(near);
   });
 
-  it('detects colour links with existing territory', () => {
-    const g = new Grid();
-    line(g, 150, 0, 150, GH * CELL, 4);
-    g.capture([g.cellIndex(450, 450)], g.sealWet(0), 0, 4);
-    line(g, 300, 0, 300, GH * CELL, 4);
-    const res = g.capture([g.cellIndex(450, 450)], g.sealWet(1), 1, 4);
-    expect(res.regions.length).toBe(1);
-    expect(res.regions[0].link).toBe(true);
-  });
-
   it('breaking wet ink returns cells to empty', () => {
     const g = new Grid();
     line(g, 100, 100, 400, 400);

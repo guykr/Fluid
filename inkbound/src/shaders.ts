@@ -299,6 +299,14 @@ void main(){
     float ang = atan(vLocal.y, vLocal.x);
     float t = uTime * vParam.y + vParam.x;
     float rr = 0.42 + 0.022 * sin(3.0 * ang + t * 3.1) + 0.012 * sin(5.0 * ang - t * 4.3) + 0.014 * sin(2.0 * ang + t * 1.7);
+    float style = vParam.w;
+    // hunter: six sharp spikes
+    if (style > 0.5 && style < 1.5) rr += 0.075 * pow(0.5 + 0.5 * sin(6.0 * ang + t * 1.3), 6.0);
+    // eater: a chomping mouth facing its heading (+x)
+    if (style > 1.5) {
+      float open = 0.3 + 0.32 * abs(sin(uTime * 6.0 + vParam.x));
+      rr *= 1.0 - 0.8 * smoothstep(open, open - 0.18, abs(ang));
+    }
     float aa = fwidth(d) * 1.2;
     float core = 1.0 - smoothstep(rr - aa, rr + aa, d);
     float inner = exp(-d * d * 22.0);

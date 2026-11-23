@@ -65,6 +65,7 @@ describe('shots', () => {
     w.vx = w.vy = 0;
     w.speed = 0;
     w.born = 0;
+    w.color = 0; // matches no ink: these tests are about plain sealing
     g.placeLauncher(300, ARENA_H);
     g.setBounces(bounces);
     g.aimAt(aimX, aimY);

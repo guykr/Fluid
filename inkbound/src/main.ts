@@ -270,7 +270,7 @@ function drainEvents() {
         sound.bumper();
         break;
       case 'capture':
-        sound.capture(ev.cells, ev.reveal, ev.link);
+        sound.capture(ev.cells, ev.reveal, ev.pops);
         buzz(ev.cells > 1500 ? [18, 40, 18] : 12);
         break;
       case 'seal-empty':

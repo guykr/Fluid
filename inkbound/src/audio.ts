@@ -185,7 +185,7 @@ export class Sound {
     this.tone(note(12), 0.03, 0.4, { gain: 0.07, verb: 0.8 });
   }
 
-  capture(cells: number, reveal: number, link: boolean) {
+  capture(cells: number, reveal: number, pops: number) {
     if (!this.ok()) return;
     const size = Math.min(1, Math.sqrt(cells) / 110);
     // deep liquid "whump"
@@ -196,7 +196,7 @@ export class Sound {
     const span = Math.max(0.25, Math.min(reveal, 1.6));
     for (let i = 0; i < notes; i++) {
       const when = 0.04 + (i / notes) * span;
-      const f = note(5 + i + (link ? 2 : 0));
+      const f = note(5 + i + (pops > 0 ? 2 : 0));
       this.tone(f, when, 0.7, { gain: 0.07, verb: 0.9, attack: 0.01 });
       this.tone(f * 2, when, 0.35, { gain: 0.025, verb: 0.9, attack: 0.01 });
     }

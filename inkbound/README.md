@@ -7,8 +7,16 @@ territory like a bubble-shooter shot. When it lands, the wet ink hardens into a 
 and every pocket of the board that has **no wisps inside** floods with color in a
 wave that pours out from the new line. If a wisp touches the ink while it is still
 wet, the ink splashes and you lose a drop (a life). Strike a wisp with the tip of the
-shot, though, and it is **knocked aside**, clear of the ribbon. Fill the target
-percentage to clear the level.
+shot, though, and it is **knocked aside**, clear of the ribbon.
+
+**Match to pop.** Every wisp wears one of the ink colors. Trap a wisp in a small
+pocket (at most 25% of the board) with ink of its own color and it doesn't hold the
+pocket open: if no other-colored wisp shares it, the pocket floods and the wisp pops.
+A matching shot that leaves the pocket bigger than that shows "Trap it smaller". While you aim, a pulsing ring marks the
+wisps your loaded ink can pop; swap to the next color to change it. The ink queue
+mostly deals colors that wisps on the board are wearing.
+
+Fill the target percentage, or pop every wisp, to clear the level.
 
 ## Play
 
@@ -35,8 +43,8 @@ npm test         # unit tests + a headless gameplay simulation
 
 - Each captured cell is worth points, multiplied by **×1.5 per bounce** the shot made.
 - Sealing several pockets at once adds **+25% per extra pocket**.
-- **Color link ×1.5**: the new pocket touches existing territory of the same color
-  (swap colors to set these up).
+- Popping a wisp is worth 250, multiplied by the shot's bounce multiplier.
+- Clearing a level by popping every wisp adds 1,000.
 - Pegs swallowed by your territory pop for a bonus (+150); spinners and wells pay +200.
 - Each shot that strikes a bumper pays +25.
 - Level clear bonus: remaining drops, level number, and few shots used.
@@ -48,21 +56,21 @@ friendlier tools.
 
 ### New mechanics, one per level
 
-| Level | Mechanic                  | What it does                                                                                                                                                                                            |
-| ----- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2     | **Pegs**                  | Static pegs that shots bounce off without using up a bounce. Sealing one inside your territory pops it for +150.                                                                                        |
-| 3     | **Power orbs**            | Drifting orbs that you claim by sealing them inside your ink (or shooting a trail over them). The power fires when the color wave reaches the orb. Orbs in a pocket that holds a wisp can't be claimed. |
-|       | ❄ Freeze                  | Wisps, drifting pegs and spinners slow to 30% for 6 s (stacks).                                                                                                                                         |
-|       | ◆ Hard ink                | Your next shot's wet ink can't be splashed: wisps bounce off it, and the shot knocks them harder. Up to 3 charges.                                                                                      |
-|       | ● Drop                    | +1 life.                                                                                                                                                                                                |
-| 4     | **Bumpers** (gold)        | Springy pegs. A wisp that touches one is flung away, and every shot that strikes one scores +25.                                                                                                        |
-| 5     | **Drifters** (lilac pegs) | Pegs on slow elliptical orbits, shown by a dotted path. One that wanders into your territory is swallowed for points.                                                                                   |
-| 6     | **Hunters** (red)         | While a shot is in flight they steer toward the nearest wet ink. They turn at a limited rate and get a 30% speed boost. A knocked hunter is dazed for a moment.                                         |
-| 7     | **Spinners** (teal bars)  | Bars rotating about their centre. Shots bounce off them (the aim guide shows where), and they swat wisps along.                                                                                         |
-| 8     | **Eaters** (green)        | Each time one bounces off your territory it bites a chunk back into open space (never the border).                                                                                                      |
-| 9     | **Gravity wells**         | Swirling vortices that curve any shot passing nearby (the aim guide curves too) and pull wisps in. The black core is solid.                                                                             |
+| Level | Mechanic                           | What it does                                                                                                                                                                                            |
+| ----- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2     | **Pegs**                           | Static pegs that shots bounce off without using up a bounce. Sealing one inside your territory pops it for +150.                                                                                        |
+| 3     | **Power orbs**                     | Drifting orbs that you claim by sealing them inside your ink (or shooting a trail over them). The power fires when the color wave reaches the orb. Orbs in a pocket that holds a wisp can't be claimed. |
+|       | ❄ Freeze                           | Wisps, drifting pegs and spinners slow to 30% for 6 s (stacks).                                                                                                                                         |
+|       | ◆ Hard ink                         | Your next shot's wet ink can't be splashed: wisps bounce off it, and the shot knocks them harder. Up to 3 charges.                                                                                      |
+|       | ● Drop                             | +1 life.                                                                                                                                                                                                |
+| 4     | **Bumpers** (gold)                 | Springy pegs. A wisp that touches one is flung away, and every shot that strikes one scores +25.                                                                                                        |
+| 5     | **Drifters** (lilac pegs)          | Pegs on slow elliptical orbits, shown by a dotted path. One that wanders into your territory is swallowed for points.                                                                                   |
+| 6     | **Hunters** (spiky, red motes)     | While a shot is in flight they steer toward the nearest wet ink. They turn at a limited rate and get a 30% speed boost. A knocked hunter is dazed for a moment.                                         |
+| 7     | **Spinners** (teal bars)           | Bars rotating about their centre. Shots bounce off them (the aim guide shows where), and they swat wisps along.                                                                                         |
+| 8     | **Eaters** (chomping, green motes) | Each time one bounces off your territory it bites a chunk back into open space (never the border).                                                                                                      |
+| 9     | **Gravity wells**                  | Swirling vortices that curve any shot passing nearby (the aim guide curves too) and pull wisps in. The black core is solid.                                                                             |
 
-Each mechanic gets an intro card the first time it appears.
+Each mechanic gets an intro card the first time it appears. Level 1 introduces match to pop.
 
 ## Development
 

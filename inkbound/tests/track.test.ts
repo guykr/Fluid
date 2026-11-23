@@ -52,7 +52,7 @@ describe('launcher on any wall', () => {
     g.setupLevel(1, false);
     g.phase = 'playing' as Game['phase'];
     g.wisps.length = 1;
-    Object.assign(g.wisps[0], { x: 500, y: 150, px: 500, py: 150, vx: 0, vy: 0, speed: 0, born: 0 });
+    Object.assign(g.wisps[0], { x: 500, y: 150, px: 500, py: 150, vx: 0, vy: 0, speed: 0, born: 0, color: 0 });
     return g;
   }
 

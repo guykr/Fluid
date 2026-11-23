@@ -1,4 +1,5 @@
 import {
+  ALL_POPPED_BONUS,
   ARENA_H,
   BUMPER_KICK,
   CELL,
@@ -11,6 +12,9 @@ import {
   MAX_BOUNCES,
   MIN_AIM,
   PALETTE,
+  POP_POCKET,
+  POP_POINTS,
+  QUEUE_MATCH,
   SHOT_COLLIDE,
   SHOT_MAX_AGE,
   SHOT_RADIUS,
@@ -56,6 +60,7 @@ export interface Wisp {
   biteCd: number; // eater: seconds until it can bite again
   hunting: number; // hunter: 0..1 how locked-on it is (for visuals)
   kick: number; // seconds left of a knock or bumper fling (speed decays slowly)
+  color: number; // ink colour it wears: sealing it in with this colour pops it (0 = none)
 }
 
 export type WispKind = 'normal' | 'hunter' | 'eater';
@@ -158,7 +163,7 @@ export type GameEvent =
   | { type: 'peg' }
   | { type: 'knock' }
   | { type: 'bumper' }
-  | { type: 'capture'; cells: number; reveal: number; link: boolean; regions: number }
+  | { type: 'capture'; cells: number; reveal: number; pops: number; regions: number }
   | { type: 'seal-empty' }
   | { type: 'popup'; x: number; y: number; text: string; color: number; size: number }
   | { type: 'break' }
@@ -257,6 +262,10 @@ export class Game {
     firedAt: -10,
   };
   queue: number[] = [];
+  /** Ink colours in play this level. */
+  levelColors: number[] = INK_COLORS.slice(0, 2);
+  /** True when the level was cleared by popping every wisp. */
+  allPopped = false;
   bounces = 1;
   trauma = 0;
   wipe: Wipe | null = null;
@@ -414,6 +423,11 @@ export class Game {
     }
     this.placePegs(0);
 
+    // This level's colours: a random subset of the inks.
+    const inks = INK_COLORS.slice().sort(() => Math.random() - 0.5);
+    this.levelColors = inks.slice(0, this.spec.colors);
+    this.allPopped = false;
+
     // Wisps: in the upper part of the board.
     guard = 0;
     while (this.wisps.length < this.spec.wisps && guard++ < 2000) {
@@ -427,6 +441,8 @@ export class Game {
       const s = this.spec.wispSpeed * rand(0.9, 1.1) * (kind === 'eater' ? 0.8 : 1);
       this.wisps.push({
         kind,
+        // deal colours round-robin so wisps differ while colours last
+        color: this.levelColors[idx % this.levelColors.length],
         biteCd: 1,
         hunting: 0,
         kick: 0,
@@ -448,6 +464,9 @@ export class Game {
         hot: 0,
       });
     }
+    // a fresh ink queue dealt from this level's colours
+    this.queue = [];
+    for (let i = 0; i < 3; i++) this.queue.push(this.randomInk());
     this.orbs = [];
     this.freezeUntil = 0;
     for (let i = 0; i < this.spec.powerups; i++) this.spawnOrb(t + 1.4 + i * 0.5);
@@ -1054,13 +1073,29 @@ export class Game {
     const t = this.t;
     const grid = this.grid;
     const trail = grid.sealWet(t);
+    // Wisps wearing the shot's colour, trapped in a small pocket, don't hold
+    // it open: if no other wisp shares it, it floods and they pop. In a big
+    // pocket they count like any other wisp.
+    const popLimit = Math.round(grid.interior * POP_POCKET);
     const seeds: number[] = [];
+    const matched: Wisp[] = [];
+    const matchedCell: number[] = [];
     for (const w of this.wisps) {
       if (w.popAt >= 0) continue;
       let i = grid.cellIndex(w.x, w.y);
       if (i < 0 || grid.state[i] !== EMPTY) {
         const e = grid.nearestEmpty(w.x, w.y, 6);
         i = e ? grid.cellIndex(e[0], e[1]) : -1;
+      }
+      if (w.color === s.color && t >= w.born) {
+        if (grid.pocketSize(i, popLimit) <= popLimit) {
+          matched.push(w);
+          matchedCell.push(i);
+          continue;
+        }
+        // teach the rule: right colour, pocket still too big
+        if (this.phase === 'playing')
+          this.events.push({ type: 'popup', x: w.x, y: w.y - 28, text: 'TRAP IT SMALLER', color: s.color, size: 0.55 });
       }
       seeds.push(i);
     }
@@ -1077,19 +1112,30 @@ export class Game {
     const bounceMult = 1 + 0.5 * s.bounces;
     const multiMult = 1 + 0.25 * (res.regions.length - 1);
     let gained = 0;
-    let anyLink = false;
     for (const r of res.regions) {
-      const mult = bounceMult * multiMult * (r.link ? 1.5 : 1);
+      const mult = bounceMult * multiMult;
       const pts = Math.max(5, Math.round((r.cells * mult) / 5) * 5);
       gained += pts;
-      anyLink ||= r.link;
       if (this.phase === 'playing' && r.cells > 4) {
         const size = clamp(0.8 + Math.sqrt(r.cells) / 60, 0.8, 1.8);
         this.events.push({ type: 'popup', x: r.cx, y: r.cy, text: `+${pts}`, color: s.color, size });
-        if (r.link) this.events.push({ type: 'popup', x: r.cx, y: r.cy + 26 * size, text: 'COLOR LINK ×1.5', color: s.color, size: 0.6 });
       }
       // a ring of light at each captured region
       this.ripples.push({ x: r.cx, y: r.cy, t0: t + 0.1, amp: clamp(r.cells / 1500, 0.3, 1) });
+    }
+
+    // Matching wisps sealed into the new territory pop when the colour reaches them.
+    let pops = 0;
+    for (let k = 0; k < matched.length; k++) {
+      const w = matched[k];
+      const i = matchedCell[k];
+      if (i < 0 || grid.state[i] !== SOLID) continue; // its pocket stayed open
+      w.popAt = Math.max(t, grid.revealAt[i]) + 0.05;
+      pops++;
+      const pts = Math.round(POP_POINTS * bounceMult);
+      gained += pts;
+      if (this.phase === 'playing')
+        this.events.push({ type: 'popup', x: w.x, y: w.y - 30, text: `POP! +${pts}`, color: s.color, size: 0.85 });
     }
 
     // Pegs swallowed by the new territory pop for a bonus.
@@ -1136,9 +1182,15 @@ export class Game {
         this.particles.spawn(x, y, rand(-60, 60), rand(-60, 60), rand(0.3, 0.7), rand(2, 4), c, P_GLOW, 3);
       }
     }
-    this.events.push({ type: 'capture', cells: res.total, reveal: res.revealDuration, link: anyLink, regions: res.regions.length });
+    this.events.push({ type: 'capture', cells: res.total, reveal: res.revealDuration, pops, regions: res.regions.length });
 
-    if (this.phase === 'playing' && grid.fraction() >= this.spec.target) this.levelClear();
+    if (this.phase === 'playing') {
+      const left = this.wisps.some((w) => w.popAt < 0);
+      if (!left && pops > 0) {
+        this.allPopped = true;
+        this.levelClear();
+      } else if (grid.fraction() >= this.spec.target) this.levelClear();
+    }
     if (this.phase === 'title' && grid.fraction() > 0.6) {
       this.demoTimer = 3.5;
       this.transition(() => this.setupLevel(1, false));
@@ -1183,9 +1235,14 @@ export class Game {
     const lifeBonus = this.lives * 500;
     const levelBonus = this.level * 1000;
     const shotBonus = Math.max(0, 12 - this.stats.shots) * 200;
-    this.clearBonus = lifeBonus + levelBonus + shotBonus + filled;
+    const popBonus = this.allPopped ? ALL_POPPED_BONUS : 0;
+    this.clearBonus = lifeBonus + levelBonus + shotBonus + filled + popBonus;
     this.score += this.clearBonus;
-    this.wisps.forEach((w, i) => (w.popAt = this.t + 0.5 + i * 0.22));
+    if (this.allPopped)
+      this.events.push({ type: 'popup', x: WORLD_W / 2, y: ARENA_H * 0.45, text: 'ALL WISPS POPPED!', color: -1, size: 1.1 });
+    this.wisps.forEach((w, i) => {
+      if (w.popAt < 0) w.popAt = this.t + 0.5 + i * 0.22;
+    });
     for (const p of this.pegs) if (p.absorbedAt < 0) p.absorbedAt = this.t + 0.3 + Math.random() * 0.8;
     for (const ob of [...this.spinners, ...this.wells]) if (ob.absorbedAt < 0) ob.absorbedAt = this.t + 0.3 + Math.random() * 0.8;
     for (const o of this.orbs) {
@@ -1215,6 +1272,12 @@ export class Game {
         continue;
       }
       if (t < w.born) continue;
+      if (w.popAt >= 0) {
+        // sealed in: hold still and swell until the colour reaches it
+        w.vx *= 0.9;
+        w.vy *= 0.9;
+        continue;
+      }
       w.hot = Math.max(0, w.hot - dt * 1.5);
       w.biteCd -= dt;
       w.kick = Math.max(0, w.kick - dt);
@@ -1328,10 +1391,10 @@ export class Game {
     // wisp vs wisp: equal-mass elastic collisions
     for (let i = 0; i < this.wisps.length; i++) {
       const a = this.wisps[i];
-      if (t < a.born) continue;
+      if (t < a.born || a.popAt >= 0) continue;
       for (let j = i + 1; j < this.wisps.length; j++) {
         const b = this.wisps[j];
-        if (t < b.born) continue;
+        if (t < b.born || b.popAt >= 0) continue;
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const R = a.r + b.r;
@@ -1583,11 +1646,22 @@ export class Game {
     return this.grid.fraction();
   }
 
+  /**
+   * Deal the next ink. Usually a colour some live wisp wears, so a pop is
+   * always within reach; otherwise any of the level's colours. Avoids long
+   * runs of the same colour.
+   */
   private randomInk() {
-    // avoid long runs of the same colour
+    const live = this.wisps.filter((w) => w.popAt < 0 && w.color > 0);
+    const pool = this.levelColors;
     let c: number;
-    do c = INK_COLORS[(Math.random() * INK_COLORS.length) | 0];
-    while (this.queue.length > 0 && c === this.queue[this.queue.length - 1] && Math.random() < 0.6);
+    let tries = 0;
+    do {
+      c =
+        live.length > 0 && Math.random() < QUEUE_MATCH
+          ? live[(Math.random() * live.length) | 0].color
+          : pool[(Math.random() * pool.length) | 0];
+    } while (this.queue.length > 0 && c === this.queue[this.queue.length - 1] && Math.random() < 0.5 && tries++ < 6);
     return c;
   }
 }

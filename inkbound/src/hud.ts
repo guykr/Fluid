@@ -145,6 +145,8 @@ export class Hud {
     const lo = v.offX + half;
     const hi = v.offX + WORLD_W * v.scale - half;
     if (lo < hi) el.style.left = Math.min(hi, Math.max(lo, sx)) + 'px';
+    const top = v.offY + el.offsetHeight / 2 + 4;
+    if (sy < top) el.style.top = top + 'px';
     setTimeout(() => el.remove(), 1500);
   }
 
