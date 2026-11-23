@@ -61,9 +61,9 @@ export interface LevelSpec {
 
 export function levelSpec(level: number): LevelSpec {
   return {
-    wisps: Math.min(1 + level, 9),
-    wispSpeed: Math.min(120 + level * 14, 270),
+    wisps: Math.min(1 + level, 10),
+    wispSpeed: Math.min(125 + level * 13, 280),
     pegs: Math.min(2 + level, 10),
-    target: Math.min(0.7 + (level - 1) * 0.01, 0.8),
+    target: Math.min(0.75 + (level - 1) * 0.015, 0.86),
   };
 }

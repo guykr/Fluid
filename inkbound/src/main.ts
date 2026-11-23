@@ -207,6 +207,14 @@ window.addEventListener('resize', () => {
 
 // ------------------------------------------------------------------ events
 
+const buzz = (ms: number | number[]) => {
+  try {
+    if (!sound.muted) navigator.vibrate?.(ms);
+  } catch {
+    /* unsupported */
+  }
+};
+
 function drainEvents() {
   for (const ev of game.events) {
     switch (ev.type) {
@@ -221,6 +229,7 @@ function drainEvents() {
         break;
       case 'capture':
         sound.capture(ev.cells, ev.reveal, ev.link);
+        buzz(ev.cells > 1500 ? [18, 40, 18] : 12);
         break;
       case 'seal-empty':
         sound.sealEmpty();
@@ -230,6 +239,7 @@ function drainEvents() {
         break;
       case 'break':
         sound.breakTrail();
+        buzz([40, 30, 60]);
         break;
       case 'absorb':
         sound.absorb();

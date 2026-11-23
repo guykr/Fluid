@@ -293,7 +293,7 @@ void main(){
     // wisp: wobbling luminous core with a halo
     float ang = atan(vLocal.y, vLocal.x);
     float t = uTime * vParam.y + vParam.x;
-    float rr = 0.42 + 0.035 * sin(3.0 * ang + t * 3.1) + 0.03 * sin(5.0 * ang - t * 4.3) + 0.02 * sin(2.0 * ang + t * 1.7);
+    float rr = 0.42 + 0.022 * sin(3.0 * ang + t * 3.1) + 0.012 * sin(5.0 * ang - t * 4.3) + 0.014 * sin(2.0 * ang + t * 1.7);
     float aa = fwidth(d) * 1.2;
     float core = 1.0 - smoothstep(rr - aa, rr + aa, d);
     float inner = exp(-d * d * 22.0);
@@ -301,12 +301,13 @@ void main(){
     // swirling interior: two counter-rotating bands
     float sw = sin(ang * 2.0 + d * 14.0 - t * 2.6) * 0.5 + 0.5;
     float sw2 = sin(-ang * 3.0 + d * 10.0 + t * 1.9) * 0.5 + 0.5;
-    vec3 deep = vec3(0.35, 0.55, 1.0);
-    vec3 c = mix(deep, rgb, smoothstep(0.0, rr, d) * 0.6 + 0.4);
-    c = mix(c, vec3(1.0), inner * 0.95 + sw * sw2 * 0.25);
-    float rim = smoothstep(rr - 0.08, rr - aa, d) * core;
-    c += vec3(0.8, 0.9, 1.0) * rim * 0.8;
-    c *= 1.15 + 0.2 * sin(t * 2.0);
+    vec3 deep = vec3(0.16, 0.3, 0.85);
+    float rn = clamp(d / rr, 0.0, 1.0);
+    vec3 c = mix(vec3(0.85, 0.95, 1.0), deep, smoothstep(0.15, 0.95, rn));
+    c = mix(c, vec3(1.0), inner * 0.6 + sw * sw2 * 0.18 * (1.0 - rn));
+    float rim = smoothstep(rr - 0.07, rr - aa, d) * core;
+    c += vec3(0.55, 0.75, 1.0) * rim * 0.9;
+    c *= 0.95 + 0.12 * sin(t * 2.0);
     c += vec3(1.0, 0.45, 0.45) * vParam.z * 1.5;
     vec3 col = c * core + rgb * halo * (1.0 - core) * (1.0 + vParam.z * 2.0);
     float alpha = core;

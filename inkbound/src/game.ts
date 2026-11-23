@@ -143,7 +143,7 @@ export class Game {
   clearBonus = 0;
   phaseTime = 0;
 
-  launcher = { x: WORLD_W / 2, targetX: WORLD_W / 2, vx: 0, angle: -Math.PI / 2, recoil: 0, recoilV: 0, move: 0 };
+  launcher = { x: WORLD_W / 2, px: WORLD_W / 2, targetX: WORLD_W / 2, vx: 0, angle: -Math.PI / 2, recoil: 0, recoilV: 0, move: 0 };
   queue: number[] = [];
   bounces = 1;
   trauma = 0;
@@ -196,16 +196,17 @@ export class Game {
   }
 
   private transition(mid: () => void) {
+    if (this.wipe) return; // already transitioning
     this.shot = null;
     this.grid.wetList.length = 0;
     this.wipe = {
       t0: this.t,
       dur: 0.7,
       from: 0,
-      to: 1150,
+      to: 640,
       done: () => {
         mid();
-        this.wipe = { t0: this.t, dur: 0.9, from: 1150, to: 0 };
+        this.wipe = { t0: this.t, dur: 0.9, from: 640, to: 0 };
       },
     };
   }
@@ -343,7 +344,7 @@ export class Game {
     this.updatePegs(dt);
     this.particles.update(dt);
     this.trauma = Math.max(0, this.trauma - dt * 1.4);
-    this.ripples = this.ripples.filter((r) => t - r.t0 < 1.8);
+    for (let i = this.ripples.length - 1; i >= 0; i--) if (t - this.ripples[i].t0 > 1.8) this.ripples.splice(i, 1);
 
     if (this.phase === 'title') this.updateDemo(dt);
     if (this.phase === 'clearing' && this.phaseTime > 2.4) {
@@ -384,6 +385,7 @@ export class Game {
 
   private updateLauncher(dt: number) {
     const L = this.launcher;
+    L.px = L.x;
     if (L.move !== 0) this.moveLauncherTo(L.targetX + L.move * 420 * dt);
     // critically damped spring toward the target position
     const k = 260;

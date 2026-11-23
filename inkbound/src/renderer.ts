@@ -23,6 +23,8 @@ const K_BARREL = 5;
 const K_DOT = 6;
 
 const FLOATS = 16;
+const PEG_GLOW = [0.5, 0.6, 1.0];
+const PIP_GLOW = [0.6, 0.7, 1.0];
 const MAX_SPRITES = 6000;
 const HUD_TOP = 64; // css px reserved for the HUD bar
 
@@ -79,6 +81,7 @@ export class Renderer {
   private quarter!: [Target, Target];
   private hdr: boolean;
 
+  private tint = [1, 1, 1];
   private aimPts: number[] = [];
   private aimMarks: number[] = [];
   private rippleData = new Float32Array(32);
@@ -326,14 +329,24 @@ export class Renderer {
     const oy = 1 - (2 * (v.offY + shY * v.scale) * v.dpr) / H;
 
     // ripples & wisps for shaders
-    this.rippleData.fill(0);
-    const rs = game.ripples.slice(-8);
-    rs.forEach((r, i) => this.rippleData.set([r.x, r.y, r.t0, r.amp], i * 4));
-    this.wispData.fill(0);
-    game.wisps.slice(0, 10).forEach((w, i) => {
-      const born = clamp((t - w.born) / 0.4, 0, 1);
-      this.wispData.set([w.px + (w.x - w.px) * alpha, w.py + (w.y - w.py) * alpha, born * (0.6 + w.hot)], i * 3);
-    });
+    const rd = this.rippleData;
+    rd.fill(0);
+    const r0 = Math.max(0, game.ripples.length - 8);
+    for (let i = r0, o = 0; i < game.ripples.length; i++, o += 4) {
+      const r = game.ripples[i];
+      rd[o] = r.x;
+      rd[o + 1] = r.y;
+      rd[o + 2] = r.t0;
+      rd[o + 3] = r.amp;
+    }
+    const wd = this.wispData;
+    wd.fill(0);
+    for (let i = 0, o = 0; i < Math.min(10, game.wisps.length); i++, o += 3) {
+      const w = game.wisps[i];
+      wd[o] = w.px + (w.x - w.px) * alpha;
+      wd[o + 1] = w.py + (w.y - w.py) * alpha;
+      wd[o + 2] = clamp((t - w.born) / 0.4, 0, 1) * (0.6 + w.hot);
+    }
 
     // upload territory
     game.grid.pack(t, this.fieldData, this.colorData);
@@ -485,7 +498,7 @@ export class Renderer {
         s *= 1 + k * 0.3;
         warn = k;
       }
-      this.glow(p.x, p.y, s * 2.6, [0.5, 0.6, 1.0], 0.12 + p.flash * 0.6 + warn * 0.5);
+      this.glow(p.x, p.y, s * 2.6, PEG_GLOW, 0.12 + p.flash * 0.6 + warn * 0.5);
       this.push(p.x, p.y, s, K_BALL, 0.55, 0.6, 0.85, 1, 1, 0, 0, 0, p.flash + warn);
     }
 
@@ -493,16 +506,15 @@ export class Renderer {
     const P = game.particles;
     for (let i = 0; i < P.count; i++) {
       const life = P.life[i] / P.maxLife[i];
-      const c = [P.r[i], P.g[i], P.b[i]];
       if (P.kind[i] === P_GLOW) {
         const s = P.size[i] * (0.4 + 0.6 * life) * 2.2;
-        this.push(P.x[i], P.y[i], s, K_GLOW, c[0] * 1.6, c[1] * 1.6, c[2] * 1.6, life, 1, 0, 0, 1);
+        this.push(P.x[i], P.y[i], s, K_GLOW, P.r[i] * 1.6, P.g[i] * 1.6, P.b[i] * 1.6, life, 1, 0, 0, 1);
       } else {
         const vx = P.vx[i];
         const vy = P.vy[i];
         const sp = Math.hypot(vx, vy);
         const s = P.size[i] * Math.min(1, life * 3);
-        this.push(P.x[i], P.y[i], s, K_DROP, c[0], c[1], c[2], 1, vx, vy, Math.min(sp / 220, 1.6));
+        this.push(P.x[i], P.y[i], s, K_DROP, P.r[i], P.g[i], P.b[i], 1, vx, vy, Math.min(sp / 220, 1.6));
       }
     }
 
@@ -518,7 +530,10 @@ export class Renderer {
         const k = clamp(1 - (w.popAt - t) / 0.35, 0, 1);
         s *= 1 + k * 0.5;
       }
-      const tint = [0.75 + w.hot * 0.25, 0.9 - w.hot * 0.3, 1.0 - w.hot * 0.3];
+      const tint = this.tint;
+      tint[0] = 0.75 + w.hot * 0.25;
+      tint[1] = 0.9 - w.hot * 0.3;
+      tint[2] = 1.0 - w.hot * 0.3;
       this.glow(x, y, s * 2.4, tint, 0.22 + w.hot * 0.6);
       this.push(x, y, s, K_WISP, tint[0], tint[1], tint[2], 1, w.defX, w.defY, w.def, 0, w.seed, 1, w.hot);
       // two motes orbiting each wisp
@@ -543,7 +558,7 @@ export class Renderer {
     }
 
     // ---- launcher
-    const lx = L.x;
+    const lx = L.px + (L.x - L.px) * alpha;
     const ly = LAUNCHER_Y;
     const dx = Math.cos(L.angle);
     const dy = Math.sin(L.angle);
@@ -576,7 +591,7 @@ export class Renderer {
       } else {
         this.push(px, bayY, active ? 9 : 7, on ? K_DOT : K_RING, 0.75, 0.82, 1, on ? 0.95 : 0.35, 1, 0, 0, on ? 0 : 1, 0.3);
       }
-      if (active) this.glow(px, bayY, 34, [0.6, 0.7, 1], 0.45);
+      if (active) this.glow(px, bayY, 34, PIP_GLOW, 0.45);
     }
     for (let i = 1; i < game.queue.length; i++) {
       const c = PALETTE[game.queue[i]];
