@@ -4,9 +4,11 @@ import {
   CELL,
   GH,
   GW,
-  MAX_BOUNCES,
   PALETTE,
-  POWER_COLORS,
+  PAPER,
+  INK_DEPTH,
+  INK_DENSITY,
+  currentTheme,
   SHOT_RADIUS,
   SPINNER_THICK,
   STEP,
@@ -30,6 +32,7 @@ const K_TURRET = 7;
 const K_GUN = 8;
 const K_BAR = 9;
 const K_WELL = 10;
+const K_TOKEN = 11; // pickup badge: rounded diamond
 
 // launcher geometry (world units)
 const GUN_W = 10.5; // barrel half width
@@ -38,18 +41,30 @@ const TURRET_R = 27;
 
 const FLOATS = 16;
 const PEG_GLOW = [0.5, 0.6, 1.0];
-const PIP_GLOW = [0.6, 0.7, 1.0];
 const GOLD = [1.0, 0.82, 0.35];
-const BUMPER = [1.0, 0.7, 0.22];
+// Inert things share one steel family in the dark (gold belongs to pickup
+// tokens, ink hues to wisps); on paper they're graphite.
+const BUMPER = [0.72, 0.76, 0.86];
 const SPINNER_CORE = [0.45, 0.95, 1.0];
 const WELL_COLOR = [0.85, 0.35, 1.0];
 const ICE = [0.7, 0.9, 1.0];
 // Wisps wear an ink colour; their kind shows in their shape and the colour of their motes.
 const WISP_NEUTRAL = [0.35, 0.55, 1.0];
-const MOTE: Record<WispKind, number[]> = { normal: [0.85, 0.92, 1.0], hunter: [1.0, 0.35, 0.35], eater: [0.5, 1.0, 0.4] };
+/** Power-orb token face: pale gold, a hue no ink colour uses. */
+const TOKEN = [1.0, 0.84, 0.45];
+
+/** On paper, obstacles are graphite so the only hues on the board are inks (colour = rule). */
+function graphite(c: readonly number[]): number[] {
+  const l = 0.3 * c[0] + 0.55 * c[1] + 0.15 * c[2];
+  return c.map((v) => l * 0.92 + v * 0.08);
+}
+const BUMPER_L = graphite(BUMPER);
+const PEG_GLOW_L = graphite(PEG_GLOW);
+const SPINNER_L = graphite(SPINNER_CORE);
+const WELL_L = graphite(WELL_COLOR);
 const WISP_STYLE: Record<WispKind, number> = { normal: 0, hunter: 1, eater: 2 };
 const MAX_SPRITES = 6000;
-const HUD_TOP = 64; // css px reserved for the HUD bar
+const HUD_TOP = 72; // css px reserved for the HUD bar
 
 interface Target {
   fb: WebGLFramebuffer;
@@ -83,6 +98,13 @@ export interface View {
   cssH: number;
   dpr: number;
 }
+
+/** Bay layout (world units), shared with the pointer hit-tests in main.ts. */
+export const LOADED_X = WORLD_W / 2 - 46;
+export const NEXT_X = WORLD_W / 2 + 46; // first NEXT chip; the one after sits NEXT_DX further right
+export const NEXT_DX = 38;
+/** Half-width of the tap-to-swap strip in the middle of the bay. */
+export const SWAP_HALF_W = 150;
 
 export class Renderer {
   readonly gl: WebGL2RenderingContext;
@@ -277,7 +299,9 @@ export class Renderer {
     this.view = {
       scale,
       offX: (cssW - WORLD_W * scale) / 2,
-      offY: top + (availH - WORLD_H * scale) / 2,
+      // A narrow (phone) screen is width-limited: tuck the board up under the
+      // HUD instead of centring it, so the spare height falls below the bay.
+      offY: top + (cssW < 500 ? 0 : (availH - WORLD_H * scale) / 2),
       cssW,
       cssH,
       dpr,
@@ -344,8 +368,49 @@ export class Renderer {
     d[o + 15] = p3;
   }
 
+  private paper = false;
+  /** Soft additive glow. On paper a glow would read as a dark fog, so it is dropped. */
   private glow(x: number, y: number, size: number, c: readonly number[], a: number) {
+    if (this.paper) return;
     this.push(x, y, size, K_GLOW, c[0], c[1], c[2], a, 1, 0, 0, 1);
+  }
+
+  /**
+   * A wisp's face, front-on: two eyes side by side whose pupils look where
+   * it's heading (a hunter's heading is its chase, so it glares at the ink).
+   * Hunters get angry brows. Whites are paper on paper (ink density 0) and
+   * white in the dark; pupils are the darkest ink either way.
+   */
+  private eyes(w: Game['wisps'][number], x: number, y: number, r: number, t: number) {
+    const sp = Math.hypot(w.vx, w.vy) || 1;
+    const hx = w.vx / sp;
+    const hy = w.vy / sp;
+    const blink = Math.sin(t * 0.9 + w.seed * 7) > 0.985 ? 0.25 : 1;
+    const er = r * 0.5;
+    // Paper: white eyes with dark pupils. Dark: dark eyes cut into the lit
+    // body, with a small bright glint as the "pupil" (white eyes on a glowing
+    // body bloomed away to nothing).
+    const pr = er * (this.paper ? 0.58 : 0.42);
+    const white = this.paper ? 0 : 0.02;
+    const pupil = this.paper ? 1 : 1.1;
+    const brow = this.paper ? 1 : 0.02;
+    for (const side of [-1, 1]) {
+      const ex = x + side * r * 0.47 + hx * r * 0.08;
+      const ey = y - r * 0.12 + hy * r * 0.08;
+      this.push(ex, ey, er, K_DOT, white, white, white, 1, 1, 0, 0, 0);
+      this.push(ex + hx * er * 0.42, ey + hy * er * 0.42, pr * blink, K_DOT, pupil, pupil, pupil, 1, 1, 0, 0, 0);
+      if (w.kind === 'hunter') {
+        // brow: a short stroke above each eye, slanting down toward the middle
+        const ang = side * -0.5;
+        this.push(ex - side * er * 0.1, ey - er * 1.2, er * 0.24, K_DROP, brow, brow, brow, 1, Math.cos(ang), Math.sin(ang), 2.8);
+      }
+    }
+  }
+
+  /** Paper only: a small pencil-grey shadow offset down and right, drawn under an object. */
+  private shade(x: number, y: number, r: number) {
+    if (!this.paper) return;
+    this.push(x + r * 0.16, y + r * 0.22, r * 1.02, K_DOT, 0.4, 0.4, 0.42, 0.28, 1, 0, 0, 1);
   }
 
   // ------------------------------------------------------------ frame
@@ -408,6 +473,7 @@ export class Renderer {
     gl.uniform1f(this.bg.u.uPx, 1 / (v.scale * v.dpr));
     gl.uniform4fv(this.bg.u.uRipples, this.rippleData);
     gl.uniform3fv(this.bg.u.uWisps, this.wispData);
+    gl.uniform1f(this.bg.u.uLight, currentTheme() === 'light' ? 1 : 0);
     gl.bindVertexArray(this.triVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -423,6 +489,9 @@ export class Renderer {
     gl.uniform1f(this.terrain.u.uTime, t);
     gl.uniform3f(this.terrain.u.uWipe, WORLD_W / 2, ARENA_H / 2, game.wipeRadius);
     gl.uniform1f(this.terrain.u.uHard, game.shot && game.shot.hard ? 1 : 0);
+    gl.uniform1f(this.terrain.u.uLight, currentTheme() === 'light' ? 1 : 0);
+    gl.uniform1f(this.terrain.u.uBouncy, game.spec.wallBounces > 0 ? 1 : 0);
+    gl.uniform3f(this.terrain.u.uWallHit, game.wallHit.x, game.wallHit.y, Math.min(10, t - game.wallHit.t));
     gl.uniform4fv(this.terrain.u.uRipples, this.rippleData);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.fieldTex);
@@ -442,6 +511,7 @@ export class Renderer {
       gl.uniform2f(this.sprite.u.uScale, sx, sy);
       gl.uniform2f(this.sprite.u.uOffset, ox, oy);
       gl.uniform1f(this.sprite.u.uTime, t);
+      gl.uniform1f(this.sprite.u.uLight, currentTheme() === 'light' ? 1 : 0);
       gl.bindVertexArray(this.spriteVao);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.instBuf);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.inst, 0, this.count * FLOATS);
@@ -478,6 +548,10 @@ export class Renderer {
     const flash = game.phase === 'clearing' ? Math.max(0, 0.18 - game.phaseTime * 0.25) : 0;
     gl.uniform1f(this.composite.u.uFlash, flash);
     gl.uniform1f(this.composite.u.uFreeze, clamp((game.freezeUntil - t) / 0.6, 0, 1) * 0.85);
+    gl.uniform1f(this.composite.u.uLight, currentTheme() === 'light' ? 1 : 0);
+    gl.uniform3f(this.composite.u.uPaper, PAPER[0], PAPER[1], PAPER[2]);
+    gl.uniform1f(this.composite.u.uInkDepth, INK_DEPTH);
+    gl.uniform1f(this.composite.u.uInkDensity, INK_DENSITY);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.activeTexture(gl.TEXTURE0);
   }
@@ -497,6 +571,15 @@ export class Renderer {
   }
 
   private buildSprites(game: Game, alpha: number, t: number) {
+    const paper = currentTheme() === 'light';
+    this.paper = paper;
+    const bumper = paper ? BUMPER_L : BUMPER;
+    const pegGlow = paper ? PEG_GLOW_L : PEG_GLOW;
+    const spinner = paper ? SPINNER_L : SPINNER_CORE;
+    const well = paper ? WELL_L : WELL_COLOR;
+    const pegBall = paper ? [0.5, 0.5, 0.52] : [0.55, 0.6, 0.85];
+    const driftBall = paper ? [0.62, 0.62, 0.64] : [0.62, 0.66, 0.74];
+    const orbitDot = paper ? [0.7, 0.7, 0.72] : [0.7, 0.74, 0.85];
     const L = game.launcher;
     const cur = PALETTE[game.queue[0]];
     const playing = game.phase === 'playing' || game.phase === 'title';
@@ -558,24 +641,51 @@ export class Renderer {
         // faint dotted orbit so bounces can be timed
         for (let k = 0; k < 28; k++) {
           const a = (k / 28) * Math.PI * 2 + t * 0.15;
-          this.push(p.ox + Math.cos(a) * p.orbitR, p.oy + Math.sin(a) * p.orbitR * 0.6, 1.8, K_DOT, 0.8, 0.65, 1.1, 0.45 * b, 1, 0, 0, 1);
+          this.push(
+            p.ox + Math.cos(a) * p.orbitR,
+            p.oy + Math.sin(a) * p.orbitR * 0.6,
+            1.8,
+            K_DOT,
+            orbitDot[0],
+            orbitDot[1],
+            orbitDot[2],
+            0.45 * b,
+            1,
+            0,
+            0,
+            1,
+          );
         }
       }
+      this.shade(x, y, s * (p.bumper ? 1.1 : 1));
       if (p.bumper) {
         // studded gold bumper; the halo ring jumps out when struck
-        this.glow(x, y, s * 3.2, BUMPER, 0.25 + p.flash * 0.8 + warn * 0.5);
+        this.glow(x, y, s * 3.2, bumper, p.flash * 0.8 + warn * 0.5); // inert: glows only when struck
         const ringR = s * (1.28 + p.flash * 0.45);
-        this.push(x, y, ringR, K_RING, BUMPER[0] * 1.4, BUMPER[1] * 1.4, BUMPER[2] * 1.4, (0.35 + p.flash * 0.6) * b, 1, 0, 0, 1, 0.1);
+        this.push(x, y, ringR, K_RING, bumper[0] * 1.4, bumper[1] * 1.4, bumper[2] * 1.4, (0.35 + p.flash * 0.6) * b, 1, 0, 0, 1, 0.1);
         for (let k = 0; k < 8; k++) {
           const a = (k / 8) * Math.PI * 2 + t * 0.6;
-          this.push(x + Math.cos(a) * s * 1.06, y + Math.sin(a) * s * 1.06, 1.9, K_DOT, 1.4, 1.1, 0.6, 0.9 * b, 1, 0, 0, 1);
+          this.push(
+            x + Math.cos(a) * s * 1.06,
+            y + Math.sin(a) * s * 1.06,
+            1.9,
+            K_DOT,
+            bumper[0] * 1.4,
+            bumper[1] * 1.4,
+            bumper[2] * 1.4,
+            0.9 * b,
+            1,
+            0,
+            0,
+            1,
+          );
         }
-        this.push(x, y, s, K_BALL, 0.9, 0.58, 0.18, 1, 1, 0, 0, 0, p.flash * 0.8 + warn);
+        this.push(x, y, s, K_BALL, bumper[0] * 0.9, bumper[1] * 0.9, bumper[2] * 0.9, 1, 1, 0, 0, 0, p.flash * 0.8 + warn);
         continue;
       }
-      this.glow(x, y, s * 2.6, PEG_GLOW, 0.12 + p.flash * 0.6 + warn * 0.5);
-      if (drift) this.push(x, y, s, K_BALL, 0.68, 0.52, 0.95, 1, 1, 0, 0, 0, p.flash + warn);
-      else this.push(x, y, s, K_BALL, 0.55, 0.6, 0.85, 1, 1, 0, 0, 0, p.flash + warn);
+      this.glow(x, y, s * 2.6, pegGlow, p.flash * 0.6 + warn * 0.5);
+      if (drift) this.push(x, y, s, K_BALL, driftBall[0], driftBall[1], driftBall[2], 1, 1, 0, 0, 0, p.flash + warn);
+      else this.push(x, y, s, K_BALL, pegBall[0], pegBall[1], pegBall[2], 1, 1, 0, 0, 0, p.flash + warn);
     }
 
     // ---- gravity wells
@@ -594,9 +704,9 @@ export class Renderer {
           w.y + Math.sin(a) * WELL_RANGE * 0.62,
           1.4,
           K_DOT,
-          0.75,
-          0.4,
-          1.0,
+          well[0] * 0.88,
+          well[1] * 1.14,
+          well[2],
           0.28 * b,
           1,
           0,
@@ -604,8 +714,8 @@ export class Renderer {
           1,
         );
       }
-      this.glow(w.x, w.y, size * 2.2, WELL_COLOR, 0.3 + w.flash * 0.5 + k * 0.4);
-      this.push(w.x, w.y, size, K_WELL, WELL_COLOR[0], WELL_COLOR[1], WELL_COLOR[2], 1, 1, 0, 0, 0, w.flash + k, WELL_CORE / size);
+      this.glow(w.x, w.y, size * 2.2, well, 0.3 + w.flash * 0.5 + k * 0.4);
+      this.push(w.x, w.y, size, K_WELL, well[0], well[1], well[2], 1, 1, 0, 0, 0, w.flash + k, WELL_CORE / size);
     }
 
     // ---- spinners
@@ -620,11 +730,11 @@ export class Renderer {
       const ux = Math.cos(a);
       const uy = Math.sin(a);
       const len = sp.len * pop;
-      this.glow(sp.x + ux * len, sp.y + uy * len, 26, SPINNER_CORE, 0.25 + sp.flash * 0.5);
-      this.glow(sp.x - ux * len, sp.y - uy * len, 26, SPINNER_CORE, 0.25 + sp.flash * 0.5);
-      this.glow(sp.x, sp.y, len * 1.6, SPINNER_CORE, 0.08 + sp.flash * 0.3 + k * 0.4);
+      this.glow(sp.x + ux * len, sp.y + uy * len, 26, spinner, sp.flash * 0.5);
+      this.glow(sp.x - ux * len, sp.y - uy * len, 26, spinner, sp.flash * 0.5);
+      this.glow(sp.x, sp.y, len * 1.6, spinner, sp.flash * 0.3 + k * 0.4);
       const th = SPINNER_THICK * (1 + k * 0.3);
-      this.push(sp.x, sp.y, th, K_BAR, SPINNER_CORE[0], SPINNER_CORE[1], SPINNER_CORE[2], 1, ux, uy, len / th, 0, sp.flash + k);
+      this.push(sp.x, sp.y, th, K_BAR, spinner[0], spinner[1], spinner[2], 1, ux, uy, len / th, 0, sp.flash + k);
     }
 
     // ---- power orbs
@@ -632,7 +742,6 @@ export class Renderer {
       const b = clamp((t - o.born) / 0.5, 0, 1);
       if (b <= 0) continue;
       const pop = b < 1 ? 1 - Math.pow(1 - b, 3) * Math.cos(b * 9) : 1;
-      const c = POWER_COLORS[o.kind];
       const x = o.px + (o.x - o.px) * alpha;
       const y = o.py + (o.y - o.py) * alpha;
       let s = ORB_RADIUS * pop * (1 + 0.06 * Math.sin(t * 4 + o.seed));
@@ -642,24 +751,28 @@ export class Renderer {
         s *= 1 + k * 0.6;
         a = 1 - k * 0.5;
       }
-      this.glow(x, y, s * 4.5, c, (0.6 + 0.2 * Math.sin(t * 3 + o.seed)) * a);
-      this.push(x, y, s * 0.95, K_DOT, c[0] * 0.25, c[1] * 0.25, c[2] * 0.25, 0.85 * a);
-      this.push(x, y, s, K_RING, c[0] * 1.6, c[1] * 1.6, c[2] * 1.6, a, 1, 0, 0, 1, 0.24);
-      const rot = t * 0.8 + o.seed;
+      // Pickups read as tokens, not creatures: a pale-gold rounded diamond
+      // (a colour no ink uses) that bobs gently, with a line icon inside.
+      const by = y + Math.sin(t * 2.2 + o.seed) * 2.5;
+      const ts = s * 1.9;
+      this.shade(x, by, ts * 0.85);
+      this.glow(x, by, ts * 3, TOKEN, (0.35 + 0.15 * Math.sin(t * 3 + o.seed)) * a);
+      this.push(x, by, ts, K_TOKEN, TOKEN[0], TOKEN[1], TOKEN[2], a);
+      // the icon is a white glyph on the gold face in both themes
+      const ic = this.paper ? 0 : 1.15; // white glyph: paper-white on paper (ink density 0)
+      const iw = ts * 0.34;
       if (o.kind === 'freeze') {
-        for (let k = 0; k < 6; k++) {
-          const ang = rot + (k * Math.PI) / 3;
-          this.push(x + Math.cos(ang) * s * 0.5, y + Math.sin(ang) * s * 0.5, s * 0.13, K_DOT, 1, 1, 1.2, a, 1, 0, 0, 1);
+        // snowflake: three crossed strokes
+        for (let k = 0; k < 3; k++) {
+          const ang = (k * Math.PI) / 3 + Math.PI / 2;
+          this.push(x, by, iw * 0.2, K_DROP, ic, ic, ic, a, Math.cos(ang), Math.sin(ang), 4);
         }
-        this.push(x, y, s * 0.16, K_DOT, 1, 1, 1.2, a, 1, 0, 0, 1);
       } else if (o.kind === 'harden') {
-        for (let k = 0; k < 4; k++) {
-          const ang = rot + (k * Math.PI) / 2 + Math.PI / 4;
-          this.push(x + Math.cos(ang) * s * 0.45, y + Math.sin(ang) * s * 0.45, s * 0.17, K_DOT, 1.3, 1.1, 0.6, a, 1, 0, 0, 1);
-        }
-        this.push(x, y, s * 0.3, K_RING, 1.3, 1.1, 0.6, a, 1, 0, 0, 1, 0.35);
+        // a small solid diamond
+        this.push(x, by, ts * 0.38, K_TOKEN, ic, ic, ic, a, 1, 0, 0, 0, 1);
       } else {
-        this.push(x, y + s * 0.08, s * 0.32, K_DROP, c[0], c[1], c[2], a, 0, -1, 0.5);
+        // +1 drop
+        this.push(x, by + ts * 0.06, ts * 0.26, K_DROP, ic, ic, ic, a, 0, -1, 0.5);
       }
     }
 
@@ -688,7 +801,8 @@ export class Renderer {
       const pop = 1 - Math.pow(1 - b, 3) * Math.cos(b * 8);
       const x = w.px + (w.x - w.px) * alpha;
       const y = w.py + (w.y - w.py) * alpha;
-      let s = (w.r / 0.42) * pop;
+      // drawn a touch larger than the collision radius so the face reads on phones
+      let s = ((w.r * 1.12) / 0.42) * pop;
       let sealed = 0;
       if (w.popAt >= 0) {
         const k = clamp(1 - (w.popAt - t) / 0.35, 0, 1);
@@ -699,7 +813,7 @@ export class Renderer {
       const core = w.color > 0 ? PALETTE[w.color] : WISP_NEUTRAL;
       const tint = this.tint;
       for (let k = 0; k < 3; k++) {
-        const halo = core[k] + (1 - core[k]) * 0.45;
+        const halo = core[k] + (1 - core[k]) * 0.12;
         tint[k] = halo + (ICE[k] - halo) * frz;
       }
       const cr = core[0] + (ICE[0] - core[0]) * frz;
@@ -717,41 +831,36 @@ export class Renderer {
         dx = w.vx;
         dy = w.vy;
         st = 0.28 * w.hunting;
+      } else if (Math.abs(w.def) < 0.04) {
+        // cruising: stretch a touch along the direction of travel
+        dx = w.vx;
+        dy = w.vy;
+        st = Math.min(0.12, Math.hypot(w.vx, w.vy) / 2000);
       }
       const wob = w.kind === 'hunter' ? 1.8 : w.kind === 'eater' ? 0.6 : 1;
-      this.glow(x, y, s * 2.4, tint, 0.22 + w.hot * 0.6 + w.hunting * 0.25 + sealed * 0.6);
+      // a small, faint glow only: a big one blurred the face and merged nearby wisps
+      this.glow(x, y, s * 1.5, tint, 0.08 + w.hot * 0.5 + sealed * 0.6);
       // a pulsing ring marks wisps the current ink can pop
       if (w.color === popColor && w.popAt < 0 && b >= 1) {
         const pulse = 0.5 + 0.5 * Math.sin(t * 5 + w.seed);
         this.push(
           x,
           y,
-          w.r * (1.75 + 0.15 * pulse),
+          w.r * (1.9 + 0.3 * pulse),
           K_RING,
-          core[0] * 1.4,
-          core[1] * 1.4,
-          core[2] * 1.4,
-          0.45 + 0.4 * pulse,
+          core[0] * 1.5,
+          core[1] * 1.5,
+          core[2] * 1.5,
+          0.75 + 0.25 * pulse,
           1,
           0,
           0,
           1,
-          0.13,
+          0.2,
         );
       }
       this.push(x, y, s, K_WISP, cr, cg, cb, 1, dx, dy, st, 0, w.seed, wob * (1 - frz * 0.7), w.hot, WISP_STYLE[w.kind]);
-      // motes orbiting each wisp, coloured by kind
-      const mote = MOTE[w.kind];
-      const motes = w.kind === 'eater' ? 3 : 2;
-      const spin = (w.kind === 'hunter' ? 1.8 : 1) * (1 - frz * 0.7);
-      for (let k = 0; k < motes; k++) {
-        const a = t * spin * (2.2 + k * 0.9) * (k % 2 ? -1 : 1) + w.seed * 3 + (k * Math.PI * 2) / motes;
-        const rr = w.r * (1.55 + 0.25 * Math.sin(t * 1.7 + k + w.seed)) * pop;
-        const mx = x + Math.cos(a) * rr;
-        const my = y + Math.sin(a) * rr * 0.8;
-        this.push(mx, my, 2.2, K_DOT, mote[0] * 1.2, mote[1] * 1.2, mote[2] * 1.2, 0.9, 1, 0, 0, 1);
-        this.glow(mx, my, 10, mote, 0.35);
-      }
+      if (w.popAt < 0) this.eyes(w, x, y, s * 0.42, t);
     }
 
     // ---- shot
@@ -820,25 +929,24 @@ export class Renderer {
       this.push(mx, my, 8 + 26 * (1 - f), K_RING, cur[0] * 1.5, cur[1] * 1.5, cur[2] * 1.5, f, 1, 0, 0, 1, 0.12);
     }
 
-    // ---- bay: bounce selector (left) and colour queue (right)
+    // ---- bay: the loaded colour and the next ones, centred
     const bayY = ARENA_H + BAY_H * 0.58;
-    for (let i = 0; i <= MAX_BOUNCES; i++) {
-      const px = 40 + i * 30;
-      const on = i <= game.bounces;
-      const active = i === game.bounces;
-      if (i === 0) {
-        this.push(px, bayY, 7, K_RING, 0.7, 0.75, 1, on ? 0.9 : 0.35, 1, 0, 0, 1, 0.28);
-      } else {
-        this.push(px, bayY, active ? 9 : 7, on ? K_DOT : K_RING, 0.75, 0.82, 1, on ? 0.95 : 0.35, 1, 0, 0, on ? 0 : 1, 0.3);
-      }
-      if (active) this.glow(px, bayY, 34, PIP_GLOW, 0.45);
-    }
     for (let i = 1; i < game.queue.length; i++) {
       const c = PALETTE[game.queue[i]];
-      const px = WORLD_W - 40 - (game.queue.length - 1 - i) * 34;
-      const s = i === 1 ? 12 : 9;
+      const px = NEXT_X + (i - 1) * NEXT_DX;
+      const s = i === 1 ? 15 : 11;
       this.glow(px, bayY, s * 3, c, 0.35);
+      this.shade(px, bayY, s);
       this.push(px, bayY, s, K_BALL, c[0], c[1], c[2], 1);
+    }
+    // the loaded colour: a big ringed chip left of the queue
+    if (game.queue.length > 0) {
+      const c = PALETTE[game.shot ? game.shot.color : game.queue[0]];
+      const px = LOADED_X;
+      this.glow(px, bayY, 66, c, 0.55);
+      this.push(px, bayY, 28, K_RING, 1, 1, 1, 0.9, 1, 0, 0, 1, 0.12);
+      this.shade(px, bayY, 21);
+      this.push(px, bayY, 21, K_BALL, c[0], c[1], c[2], 1);
     }
   }
 }

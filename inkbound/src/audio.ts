@@ -159,6 +159,8 @@ export class Sound {
     this.tone(f, 0, 0.5, { gain: 0.16, verb: 0.6 });
     this.tone(f * 2.01, 0, 0.25, { gain: 0.05, verb: 0.6 });
     this.noise(0, 0.05, 0.06, 5000, 2500, 2);
+    // springy wall: a short rising "boing"
+    this.tone(170, 0, 0.28, { type: 'triangle', gain: 0.1, slide: 1.9, verb: 0.3 });
   }
 
   peg() {

@@ -1,6 +1,6 @@
-import { ARENA_H, BAY_H, WORLD_W, cssColor } from './config';
+import { ALL_POPPED_BONUS, ARENA_H, BAY_H, WORLD_W, cssColor } from './config';
 import type { Game } from './game';
-import type { Renderer } from './renderer';
+import { LOADED_X, NEXT_DX, NEXT_X, type Renderer } from './renderer';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -20,6 +20,7 @@ export interface HudActions {
   menu(): void;
   mute(): boolean;
   pause(): void;
+  theme(): void;
 }
 
 export class Hud {
@@ -32,6 +33,8 @@ export class Hud {
   private toast = $('#toast');
   private toastTimer = 0;
   private touch = window.matchMedia('(pointer: coarse)').matches;
+  /** Matches the phone layout in style.css: the HUD bar is tight, so lives use the compact form. */
+  private narrow = window.matchMedia('(max-width: 480px)');
 
   constructor(
     private game: Game,
@@ -44,11 +47,16 @@ export class Hud {
     $('#btn-resume').addEventListener('click', actions.resume);
     $('#btn-again').addEventListener('click', actions.play);
     for (const b of Array.from(document.querySelectorAll('.btn-menu'))) b.addEventListener('click', actions.menu);
-    const mute = $('#btn-mute');
-    mute.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.setMuted(actions.mute());
-    });
+    for (const b of Array.from(document.querySelectorAll('.btn-mute')))
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.setMuted(actions.mute());
+      });
+    for (const b of Array.from(document.querySelectorAll('.btn-theme')))
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        actions.theme();
+      });
     $('#btn-pause').addEventListener('click', (e) => {
       e.stopPropagation();
       actions.pause();
@@ -68,22 +76,42 @@ export class Hud {
     root.setProperty('--ink-current-rgb', cssColor(idx).slice(5, -3));
   }
 
+  /** Re-read colours after the palette changed theme. */
+  setTheme(light: boolean) {
+    this.inkShown = -1;
+    this.setInk(this.game.queue[0] ?? 3);
+    for (const b of Array.from(document.querySelectorAll('.btn-theme'))) {
+      b.setAttribute('aria-label', light ? 'Switch to dark mode' : 'Switch to light mode');
+      b.setAttribute('aria-pressed', String(light));
+    }
+  }
+
   setMuted(m: boolean) {
-    const b = $('#btn-mute');
-    b.classList.toggle('off', m);
-    b.setAttribute('aria-pressed', String(m));
+    for (const b of Array.from(document.querySelectorAll('.btn-mute'))) {
+      b.classList.toggle('off', m);
+      b.setAttribute('aria-pressed', String(m));
+    }
   }
 
   /** Position elements that sit over the WebGL board. */
   layout() {
+    // Phones: the drops leave the fill row (too tight beside the score) and
+    // sit under the level number instead.
+    const lives = $('#lives');
+    const home = this.narrow.matches ? $('#hud .stat.left') : $('#hud .row');
+    if (lives.parentElement !== home) home.appendChild(lives);
     const v = this.renderer.view;
     const bay = $('#bay-labels');
     bay.style.left = v.offX + 'px';
     bay.style.top = v.offY + (ARENA_H + BAY_H * 0.16) * v.scale + 'px';
     bay.style.width = WORLD_W * v.scale + 'px';
     bay.style.fontSize = Math.max(9, Math.min(13, 11 * v.scale * 1.2)) + 'px';
+    // labels sit over the LOADED chip and the NEXT pair
+    $('.lbl-ink').style.left = (LOADED_X / WORLD_W) * 100 + '%';
+    $('.lbl-next').style.left = ((NEXT_X + NEXT_DX / 2) / WORLD_W) * 100 + '%';
     const bar = $('#hud');
-    const w = Math.max(320, WORLD_W * v.scale);
+    // the bar may run a little wider than the board so the score, the drops and three buttons fit
+    const w = Math.max(460, WORLD_W * v.scale);
     bar.style.width = Math.min(w, v.cssW - 16) + 'px';
     const root = document.documentElement.style;
     root.setProperty('--bx', v.offX + 'px');
@@ -121,8 +149,10 @@ export class Hud {
     }
   }
 
-  levelToast(level: number, target: number) {
-    this.toast.innerHTML = `<div class="t1">Level ${level}</div><div class="t2">Fill <b>${Math.round(target * 100)}%</b> of the void</div>`;
+  levelToast(level: number, target: number, bouncy = false) {
+    const goal = level === 1 ? '<b>Pop the wisp</b> to clear' : `Fill <b>${Math.round(target * 100)}%</b> of the void, or pop every wisp`;
+    const walls = bouncy ? '<div class="t3">Bouncy walls</div>' : '';
+    this.toast.innerHTML = `<div class="t1">Level ${level}</div><div class="t2">${goal}</div>${walls}`;
     this.toast.classList.remove('show');
     void this.toast.offsetWidth;
     this.toast.classList.add('show');
@@ -137,7 +167,8 @@ export class Hud {
     el.style.left = sx + 'px';
     el.style.top = sy + 'px';
     el.style.color = color === 0 ? '#fff' : color < 0 ? '#ffd45e' : cssColor(color);
-    el.style.fontSize = 22 * size * Math.max(0.7, this.renderer.view.scale) + 'px';
+    // Fraunces sets smaller than the old rounded face at the same size: scale up so small popups stay legible
+    el.style.fontSize = 27 * size * Math.max(0.75, this.renderer.view.scale) + 'px';
     this.popLayer.appendChild(el);
     // Keep the text on the board: popups near a wall used to spill off the edge.
     const v = this.renderer.view;
@@ -150,17 +181,25 @@ export class Hud {
     setTimeout(() => el.remove(), 1500);
   }
 
-  intro(title: string, text: string) {
+  /** The "New:" card for this level's new idea(s), one block per idea. */
+  intro(cards: { title: string; text: string }[]) {
     const el = $('#intro');
     el.innerHTML = '';
-    const a = document.createElement('div');
-    a.className = 'i1';
-    a.textContent = 'New: ' + title;
-    const b = document.createElement('div');
-    b.className = 'i2';
-    b.textContent = text;
-    el.append(a, b);
+    for (const c of cards) {
+      const k = document.createElement('div');
+      k.className = 'i0';
+      k.textContent = 'New';
+      const a = document.createElement('div');
+      a.className = 'i1';
+      a.textContent = c.title;
+      el.append(k);
+      const b = document.createElement('div');
+      b.className = 'i2';
+      b.textContent = c.text;
+      el.append(a, b);
+    }
     el.classList.remove('show');
+    el.classList.toggle('two', cards.length > 1);
     void el.offsetWidth;
     el.classList.add('show');
   }
@@ -173,12 +212,10 @@ export class Hud {
     this.set('#best', 'Best ' + Math.max(g.best, g.score).toLocaleString());
     this.set('#level', String(g.level));
     this.setInk(g.queue[0]);
-    this.set('#bounce-n', String(g.bounces));
-    this.set('#bounce-x', g.bounces === 0 ? '' : `×${1 + g.bounces * 0.5}`);
     const pct = g.progress();
     const pctN = Math.floor(pct * 100);
     const targetN = Math.round(g.spec.target * 100);
-    this.html('#pct', `${pctN}%<small> of ${targetN}</small>`);
+    this.html('#pct', `${pctN}%<small> of ${targetN}%</small>`);
     const bar = $('.bar');
     if (bar.getAttribute('aria-valuenow') !== String(pctN)) bar.setAttribute('aria-valuenow', String(pctN));
     $('#fill').style.transform = `scaleX(${Math.min(1, pct)})`;
@@ -192,7 +229,7 @@ export class Hud {
     );
     const lives = Math.max(0, g.lives);
     // Past three drops a row of icons crowds the bar on phones; show a count.
-    const livesMarkup = lives > 3 ? `${ICON_DROP}<span>×${lives}</span>` : ICON_DROP.repeat(lives);
+    const livesMarkup = lives > 3 || this.narrow.matches ? `${ICON_DROP}<span>×${lives}</span>` : ICON_DROP.repeat(lives);
     if (this.html('#lives', livesMarkup)) {
       $('#lives').setAttribute('aria-label', `${lives} ink drop${lives === 1 ? '' : 's'}`);
     }
@@ -216,6 +253,11 @@ export class Hud {
       this.set('#clear-shots', String(g.stats.shots));
       this.set('#clear-best', g.stats.best.toLocaleString() + ' cells');
       this.set('#clear-bonus', '+' + g.clearBonus.toLocaleString());
+      const popped = g.allPopped
+        ? (g.spec.wisps === 1 ? 'Wisp popped!' : 'All wisps popped!') + ` +${ALL_POPPED_BONUS.toLocaleString()}`
+        : '';
+      this.set('#clear-pop', popped);
+      $('#clear-pop').classList.toggle('show', g.allPopped);
     }
     if (panel === 'gameover') {
       this.set('#over-score', g.score.toLocaleString());

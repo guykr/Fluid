@@ -97,4 +97,36 @@ describe('Grid', () => {
     expect(g.fraction()).toBe(1);
     expect(g.color[g.cellIndex(450, 450)]).toBe(5);
   });
+
+  it('pours downward from the sealing line', () => {
+    const g = new Grid();
+    // a wall straight across at y=450 with the wisp above it: the bottom half
+    // fills, and the only way in is from the line above
+    line(g, 0, 450, 600, 450);
+    const trail = g.sealWet(1);
+    const res = g.capture([g.cellIndex(300, 200)], trail, 1, 3);
+    expect(res.total).toBeGreaterThan(0);
+    for (const x of [100, 300, 500]) {
+      const near = g.revealAt[g.cellIndex(x, 480)];
+      const mid = g.revealAt[g.cellIndex(x, 680)];
+      const deep = g.revealAt[g.cellIndex(x, 870)];
+      expect(near).toBeLessThan(mid);
+      expect(mid).toBeLessThan(deep);
+    }
+    // pacing kept: the whole pour lands within the old radial budget
+    expect(res.revealDuration).toBeLessThan(1.6);
+  });
+
+  it('pours the region above a sealing line upward only slowly (wicking)', () => {
+    const g = new Grid();
+    // horizontal wall all the way across at y=450; wisp below, so the top half fills
+    line(g, 0, 450, 600, 450);
+    const trail = g.sealWet(1);
+    g.capture([g.cellIndex(300, 700)], trail, 1, 2);
+    // a cell 40 units above the line vs one 40 units to its side along the line:
+    // sideways beats upward
+    const up = g.revealAt[g.cellIndex(300, 400)];
+    const side = g.revealAt[g.cellIndex(260, 440)];
+    expect(side).toBeLessThan(up);
+  });
 });

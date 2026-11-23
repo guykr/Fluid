@@ -10,6 +10,7 @@ import {
   INTROS,
   INK_COLORS,
   MAX_BOUNCES,
+  SCORE_MULT,
   MIN_AIM,
   PALETTE,
   POP_POCKET,
@@ -171,13 +172,12 @@ export type GameEvent =
   | { type: 'wisp-pop'; i: number }
   | { type: 'levelclear'; bonus: number }
   | { type: 'gameover'; best: boolean }
-  | { type: 'levelstart'; level: number; target: number }
+  | { type: 'levelstart'; level: number; target: number; bouncy: boolean }
   | { type: 'swap' }
-  | { type: 'bounces' }
   | { type: 'lives' }
   | { type: 'power'; kind: PowerKind }
   | { type: 'bite' }
-  | { type: 'intro'; title: string; text: string };
+  | { type: 'intro'; cards: { title: string; text: string }[] };
 
 interface Mover {
   x: number;
@@ -266,7 +266,10 @@ export class Game {
   levelColors: number[] = INK_COLORS.slice(0, 2);
   /** True when the level was cleared by popping every wisp. */
   allPopped = false;
-  bounces = 1;
+  /** Where and when a shot last rebounded off a bouncy wall (drives the wobble). */
+  wallHit = { x: 0, y: 0, t: -10 };
+  /** Wall bounces per shot: this level's spec.wallBounces. setBounces stays for tests and tools. */
+  bounces = 0;
   trauma = 0;
   wipe: Wipe | null = null;
   wipeRadius = 0;
@@ -348,6 +351,8 @@ export class Game {
   setupLevel(level: number, announce: boolean) {
     this.level = level;
     this.spec = levelSpec(level);
+    this.bounces = this.spec.wallBounces;
+    this.wallHit = { x: 0, y: 0, t: -10 };
     this.grid.reset();
     this.shot = null;
     this.particles.clear();
@@ -472,9 +477,9 @@ export class Game {
     for (let i = 0; i < this.spec.powerups; i++) this.spawnOrb(t + 1.4 + i * 0.5);
     this.orbTimer = 12;
     if (announce) {
-      this.events.push({ type: 'levelstart', level, target: this.spec.target });
+      this.events.push({ type: 'levelstart', level, target: this.spec.target, bouncy: this.spec.wallBounces > 0 });
       const intro = INTROS[level];
-      if (intro) this.events.push({ type: 'intro', title: intro.title, text: intro.text });
+      if (intro) this.events.push({ type: 'intro', cards: [intro] });
     }
   }
 
@@ -608,6 +613,18 @@ export class Game {
     this.launcher.targetS = trackNearest(wx, wy);
   }
 
+  /** True while the launcher is still easing toward a drag/keyboard target. */
+  launcherSliding() {
+    const L = this.launcher;
+    return Math.abs(trackDelta(L.s, L.targetS)) > 6 || Math.abs(L.vs) > 60;
+  }
+
+  /** Step the launcher a fixed distance along the rail (a tap of A/D). */
+  nudgeLauncher(dir: number) {
+    const L = this.launcher;
+    L.targetS = wrapS(L.targetS + dir * 36);
+  }
+
   /** Slide the launcher to `x` on the bottom wall. */
   moveLauncherTo(x: number) {
     this.moveLauncherToward(x, ARENA_H);
@@ -706,10 +723,7 @@ export class Game {
 
   setBounces(n: number) {
     const v = clamp(Math.round(n), 0, MAX_BOUNCES);
-    if (v !== this.bounces) {
-      this.bounces = v;
-      this.events.push({ type: 'bounces' });
-    }
+    this.bounces = v;
   }
 
   // ---------------------------------------------------------------- simulation
@@ -953,6 +967,7 @@ export class Game {
         this.sparks(s.x, s.y, s.vx, s.vy, c, 12);
       } else if (r === BOUNCE) {
         s.bounces++;
+        this.wallHit = { x: s.x, y: s.y, t: this.t };
         this.events.push({ type: 'bounce', n: s.bounces });
         this.ripples.push({ x: s.x, y: s.y, t0: this.t, amp: 0.6 });
         this.sparks(s.x, s.y, s.vx, s.vy, c, 16);
@@ -1080,6 +1095,7 @@ export class Game {
     const seeds: number[] = [];
     const matched: Wisp[] = [];
     const matchedCell: number[] = [];
+    const hints: Wisp[] = [];
     for (const w of this.wisps) {
       if (w.popAt >= 0) continue;
       let i = grid.cellIndex(w.x, w.y);
@@ -1093,9 +1109,8 @@ export class Game {
           matchedCell.push(i);
           continue;
         }
-        // teach the rule: right colour, pocket still too big
-        if (this.phase === 'playing')
-          this.events.push({ type: 'popup', x: w.x, y: w.y - 28, text: 'TRAP IT SMALLER', color: s.color, size: 0.55 });
+        // teach the rule: right colour, pocket still too big (shown below unless this shot clears the level)
+        hints.push(w);
       }
       seeds.push(i);
     }
@@ -1104,12 +1119,15 @@ export class Game {
     this.ripples.push({ x: s.x, y: s.y, t0: t, amp: 0.8 });
 
     if (res.total === 0) {
+      if (this.phase === 'playing')
+        for (const w of hints)
+          this.events.push({ type: 'popup', x: w.x, y: w.y - 28, text: 'Trap it smaller', color: s.color, size: 0.55 });
       this.events.push({ type: 'seal-empty' });
       this.trauma = Math.min(1, this.trauma + 0.1);
       return;
     }
 
-    const bounceMult = 1 + 0.5 * s.bounces;
+    const bounceMult = SCORE_MULT;
     const multiMult = 1 + 0.25 * (res.regions.length - 1);
     let gained = 0;
     for (const r of res.regions) {
@@ -1135,7 +1153,7 @@ export class Game {
       const pts = Math.round(POP_POINTS * bounceMult);
       gained += pts;
       if (this.phase === 'playing')
-        this.events.push({ type: 'popup', x: w.x, y: w.y - 30, text: `POP! +${pts}`, color: s.color, size: 0.85 });
+        this.events.push({ type: 'popup', x: w.x, y: w.y - 30, text: `Pop! +${pts}`, color: s.color, size: 0.85 });
     }
 
     // Pegs swallowed by the new territory pop for a bonus.
@@ -1171,9 +1189,6 @@ export class Game {
       this.score += gained;
       this.stats.captured += res.total;
       this.stats.best = Math.max(this.stats.best, res.total);
-      if (s.bounces >= 2 && res.total > 300) {
-        this.events.push({ type: 'popup', x: s.x, y: s.y, text: `${s.bounces} BOUNCE!`, color: s.color, size: 0.7 });
-      }
     }
     this.trauma = Math.min(1, this.trauma + clamp(Math.sqrt(res.total) / 90, 0.08, 0.5));
     for (const i of trail) {
@@ -1190,6 +1205,9 @@ export class Game {
         this.allPopped = true;
         this.levelClear();
       } else if (grid.fraction() >= this.spec.target) this.levelClear();
+      if (this.phase === 'playing')
+        for (const w of hints)
+          if (w.popAt < 0) this.events.push({ type: 'popup', x: w.x, y: w.y - 28, text: 'Trap it smaller', color: s.color, size: 0.55 });
     }
     if (this.phase === 'title' && grid.fraction() > 0.6) {
       this.demoTimer = 3.5;
@@ -1220,7 +1238,8 @@ export class Game {
       this.lives--;
       this.stats.breaks++;
       this.events.push({ type: 'lives' });
-      this.events.push({ type: 'popup', x: w.x, y: w.y - 30, text: 'SPLASH!', color: color, size: 0.8 });
+      this.events.push({ type: 'popup', x: w.x, y: w.y - 30, text: 'Splash!', color: color, size: 0.8 });
+      if (this.lives === 1) this.events.push({ type: 'popup', x: WORLD_W / 2, y: ARENA_H / 2, text: 'Last drop!', color: 1, size: 1.1 });
       if (this.lives <= 0) {
         this.phase = 'dying';
         this.phaseTime = 0;
@@ -1239,7 +1258,7 @@ export class Game {
     this.clearBonus = lifeBonus + levelBonus + shotBonus + filled + popBonus;
     this.score += this.clearBonus;
     if (this.allPopped)
-      this.events.push({ type: 'popup', x: WORLD_W / 2, y: ARENA_H * 0.45, text: 'ALL WISPS POPPED!', color: -1, size: 1.1 });
+      this.events.push({ type: 'popup', x: WORLD_W / 2, y: ARENA_H * 0.45, text: 'All wisps popped!', color: -1, size: 1.1 });
     this.wisps.forEach((w, i) => {
       if (w.popAt < 0) w.popAt = this.t + 0.5 + i * 0.22;
     });
@@ -1290,14 +1309,17 @@ export class Game {
       let boost = 1;
       if (w.kind === 'hunter') {
         // a freshly knocked hunter is dazed and doesn't steer
-        const target = shot && shot.inOpen && !hardInk && w.kick <= 0 ? this.nearestWet(w.x, w.y) : null;
+        // grace: hunters only notice a shot once it has been out a moment (longer on their first levels)
+        const grace = this.level <= 8 ? 0.9 : 0.45;
+        const target = shot && shot.inOpen && !hardInk && w.kick <= 0 && shot.age > grace ? this.nearestWet(w.x, w.y) : null;
         w.hunting = Math.max(0, Math.min(1, w.hunting + (target ? dt * 3 : -dt * 2)));
         if (target) {
           const desired = Math.atan2(target[1] - w.y, target[0] - w.x);
           const cur = Math.atan2(w.vy, w.vx);
           let da = desired - cur;
           da = Math.atan2(Math.sin(da), Math.cos(da));
-          const turn = clamp(da, -2.6 * wdt, 2.6 * wdt);
+          const tr = this.level <= 8 ? 1.8 : 2.6;
+          const turn = clamp(da, -tr * wdt, tr * wdt);
           const sp = Math.hypot(w.vx, w.vy);
           w.vx = Math.cos(cur + turn) * sp;
           w.vy = Math.sin(cur + turn) * sp;
@@ -1602,7 +1624,6 @@ export class Game {
     da = Math.atan2(Math.sin(da), Math.cos(da));
     L.angle = this.clampAim(L.angle + da * Math.min(1, dt * 3));
     if (this.demoTimer <= 0 && !this.shot) {
-      this.bounces = Math.random() < 0.5 ? 1 : Math.random() < 0.5 ? 0 : 2;
       this.fire();
       this.demoTimer = rand(1.8, 2.8);
     }
@@ -1658,7 +1679,7 @@ export class Game {
     let tries = 0;
     do {
       c =
-        live.length > 0 && Math.random() < QUEUE_MATCH
+        live.length > 0 && (this.level <= 2 || Math.random() < QUEUE_MATCH)
           ? live[(Math.random() * live.length) | 0].color
           : pool[(Math.random() * pool.length) | 0];
     } while (this.queue.length > 0 && c === this.queue[this.queue.length - 1] && Math.random() < 0.5 && tries++ < 6);

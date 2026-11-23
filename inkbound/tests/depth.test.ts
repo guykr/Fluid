@@ -45,12 +45,13 @@ describe('level progression', () => {
     });
     expect(levelSpec(2).pegs).toBeGreaterThan(0);
     expect(levelSpec(3).powerups).toBeGreaterThan(0);
-    expect(levelSpec(4).bumpers).toBeGreaterThan(0);
-    expect(levelSpec(5).drifters).toBeGreaterThan(0);
-    expect(levelSpec(6).hunters).toBeGreaterThan(0);
-    expect(levelSpec(7).spinners).toBeGreaterThan(0);
-    expect(levelSpec(8).eaters).toBeGreaterThan(0);
-    expect(levelSpec(9).wells).toBeGreaterThan(0);
+    expect(levelSpec(4).wallBounces).toBe(1);
+    expect(levelSpec(5).bumpers).toBeGreaterThan(0);
+    expect(levelSpec(6).drifters).toBeGreaterThan(0);
+    expect(levelSpec(7).hunters).toBeGreaterThan(0);
+    expect(levelSpec(8).spinners).toBeGreaterThan(0);
+    expect(levelSpec(9).eaters).toBeGreaterThan(0);
+    expect(levelSpec(10).wells).toBeGreaterThan(0);
     for (let l = 1; l < 30; l++) {
       const s = levelSpec(l);
       expect(s.hunters + s.eaters).toBeLessThanOrEqual(s.wisps);
@@ -74,8 +75,8 @@ describe('level progression', () => {
 
   it('creates the special wisps and drifting pegs it asks for', () => {
     const g = new Game();
-    g.setupLevel(9, false);
-    const spec = levelSpec(9);
+    g.setupLevel(10, false);
+    const spec = levelSpec(10);
     expect(g.wisps.filter((w) => w.kind === 'hunter').length).toBe(spec.hunters);
     expect(g.wisps.filter((w) => w.kind === 'eater').length).toBe(spec.eaters);
     expect(g.pegs.filter((p) => p.orbitR > 0).length).toBeGreaterThan(0);
@@ -208,7 +209,7 @@ describe('match to pop', () => {
     let hint = false;
     for (let i = 0; i < 120 * 3; i++) {
       g.step(STEP);
-      if (g.events.some((e) => e.type === 'popup' && e.text === 'TRAP IT SMALLER')) hint = true;
+      if (g.events.some((e) => e.type === 'popup' && e.text === 'Trap it smaller')) hint = true;
       g.events.length = 0;
     }
     expect(hint).toBe(true);
@@ -391,6 +392,7 @@ describe('hunters', () => {
     const { g, w } = setup(3, 500, 450);
     Object.assign(w, { kind: 'hunter', vx: 0, vy: -150, speed: 150 });
     fireUp(g, 150); // ink laid to the hunter's left
+    g.shot!.age = 1; // past the hunters' grace period
     const before = Math.atan2(w.vy, w.vx);
     run(g, 0.25);
     expect(w.hunting).toBeGreaterThan(0);
@@ -435,9 +437,9 @@ describe('drifting pegs', () => {
 });
 
 describe('late-level simulation', () => {
-  it('random play at level 9 (every mechanic) keeps every invariant', () => {
+  it('random play at level 10 (every mechanic) keeps every invariant', () => {
     const g = new Game();
-    g.setupLevel(9, false);
+    g.setupLevel(10, false);
     g.phase = 'playing' as Game['phase'];
     let embedded = 0;
     let samples = 0;
@@ -450,7 +452,7 @@ describe('late-level simulation', () => {
       }
       if (g.phase === 'gameover' && !g.wipe) {
         g.lives = 3;
-        g.setupLevel(9, false);
+        g.setupLevel(10, false);
         g.phase = 'playing' as Game['phase'];
       }
       g.step(STEP);
@@ -466,5 +468,84 @@ describe('late-level simulation', () => {
       for (const o of g.orbs) expect(Number.isFinite(o.x)).toBe(true);
     }
     expect(embedded / Math.max(1, samples)).toBeLessThan(0.002);
+  });
+});
+
+describe('QA fixes', () => {
+  it('hunters ignore a shot during its grace period', () => {
+    const { g, w } = setup(6, 500, 450);
+    Object.assign(w, { kind: 'hunter', vx: 0, vy: -150, speed: 150 });
+    fireUp(g, 150);
+    run(g, 0.25);
+    expect(w.hunting).toBe(0);
+  });
+
+  it('levels 1-2 deal only colours the wisps wear', () => {
+    for (const lvl of [1, 2]) {
+      const g = new Game();
+      g.setupLevel(lvl, true);
+      const worn = new Set(g.wisps.map((w) => w.color));
+      for (let i = 0; i < 40; i++) {
+        g.swapColors();
+        for (const c of g.queue) expect(worn.has(c)).toBe(true);
+        (g as unknown as { queue: number[] }).queue.push((g as unknown as { randomInk(): number }).randomInk());
+      }
+    }
+  });
+
+  it('wall bounces follow the level: plain early, bouncy from L4, a mix after', () => {
+    for (const l of [1, 2, 3]) expect(levelSpec(l).wallBounces).toBe(0);
+    expect(levelSpec(4).wallBounces).toBe(1);
+    // new hostile ideas land on plain walls
+    for (const l of [7, 8, 9, 10]) expect(levelSpec(l).wallBounces).toBe(0);
+    // a third to a half of levels 1-40 are bouncy, and it never simply alternates
+    const b = Array.from({ length: 40 }, (_, i) => levelSpec(i + 1).wallBounces);
+    const share = b.reduce((a, v) => a + v, 0) / b.length;
+    expect(share).toBeGreaterThanOrEqual(0.3);
+    expect(share).toBeLessThanOrEqual(0.5);
+    expect(b.some((v, i) => i > 0 && v === b[i - 1] && v === 0)).toBe(true);
+    // the game takes its shot bounces from the level
+    const g = new Game();
+    g.setupLevel(4, true);
+    expect(g.bounces).toBe(1);
+    g.setupLevel(5, true);
+    expect(g.bounces).toBe(0);
+  });
+
+  it('the aim guide stops at the wall on plain levels and rebounds on bouncy ones', () => {
+    const g = new Game();
+    g.setupLevel(1, true);
+    g.phase = 'playing';
+    g.aimAt(WORLD_W, ARENA_H - 300); // shallow shot into the right wall
+    const pts: number[] = [];
+    const marks: number[] = [];
+    g.setBounces(0);
+    g.predict(pts, marks);
+    const endPlain = pts[pts.length - 2];
+    g.setBounces(1);
+    pts.length = marks.length = 0;
+    g.predict(pts, marks);
+    const endBouncy = pts[pts.length - 2];
+    expect(endPlain).toBeGreaterThan(WORLD_W - 30); // ends at the right wall
+    expect(endBouncy).toBeLessThan(WORLD_W - 60); // came back off it
+  });
+
+  it('each of levels 1-10 teaches exactly one idea; bouncy walls get L4 to themselves', () => {
+    const g = new Game();
+    for (let l = 1; l <= 10; l++) {
+      g.events.length = 0;
+      g.setupLevel(l, true);
+      const intro = g.events.find((e) => e.type === 'intro') as { type: 'intro'; cards: { title: string }[] };
+      expect(intro.cards.length).toBe(1);
+      if (l === 4) expect(intro.cards[0].title).toBe('Bouncy walls');
+      const start = g.events.find((e) => e.type === 'levelstart') as { bouncy: boolean };
+      expect(start.bouncy).toBe(levelSpec(l).wallBounces > 0);
+    }
+  });
+
+  it('level 1 is cleared by popping, level 2 is harder than level 1', () => {
+    expect(levelSpec(1).target).toBeGreaterThan(0.9);
+    expect(levelSpec(2).wisps).toBeGreaterThan(levelSpec(1).wisps);
+    expect(levelSpec(8).wisps).toBe(levelSpec(7).wisps); // spinners arrive with a hunter: no extra wisp
   });
 });

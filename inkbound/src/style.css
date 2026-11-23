@@ -1,12 +1,35 @@
-/* Fredoka: a rounded, soft-terminal face whose width axis lets the wordmark
-   stretch wide and the small labels stay compact. Latin subset only. */
+/* Type: Fraunces (a soft, slightly wonky variable serif) is the game's
+   voice: wordmark, level titles, menu headings, buttons, scores and stats,
+   with its italic for asides and pencil-note labels. Bricolage Grotesque (a
+   characterful grotesque with ink-trap quirks) sets body copy and the small
+   UI. Latin subsets only, bundled so the single-file build needs no network. */
 @font-face {
-  font-family: 'Fredoka';
+  font-family: 'Fraunces';
   font-style: normal;
   font-display: swap;
-  font-weight: 300 700;
-  font-stretch: 75% 125%;
-  src: url('../node_modules/@fontsource-variable/fredoka/files/fredoka-latin-wdth-normal.woff2') format('woff2-variations');
+  font-weight: 100 900;
+  src: url('../node_modules/@fontsource-variable/fraunces/files/fraunces-latin-full-normal.woff2') format('woff2-variations');
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191,
+    U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Fraunces';
+  font-style: italic;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('../node_modules/@fontsource-variable/fraunces/files/fraunces-latin-wght-italic.woff2') format('woff2-variations');
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191,
+    U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Bricolage Grotesque';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 800;
+  src: url('../node_modules/@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-wght-normal.woff2')
+    format('woff2-variations');
   unicode-range:
     U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191,
     U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
@@ -31,11 +54,24 @@
   --violet: #ad75ff;
   --freeze: #9fdcff;
   --hard: #ffd45e;
+  --bouncy: #8ff3ff; /* bouncy walls: the glowing edge */
   /* the color loaded in the launcher; hud.ts keeps it current */
   --ink-current: var(--mint);
   --ink-current-rgb: 56, 230, 163;
 
-  --font: 'Fredoka', ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font: 'Bricolage Grotesque', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-display: 'Fraunces', 'Iowan Old Style', Georgia, serif;
+  /* Fraunces' character: soft rounded terminals, a little wonk. Display
+     sizes get the full effect; big numbers keep it subtle. */
+  --display-axes: 'SOFT' 100, 'WONK' 1;
+  --number-axes: 'SOFT' 60, 'WONK' 0;
+  /* type scale (~1.25) */
+  --t-micro: 11px;
+  --t-small: 13px;
+  --t-body: 15px;
+  --t-lead: 17px;
+  --t-h3: 20px;
+  --t-h2: 32px;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --radius: 14px;
@@ -49,6 +85,7 @@
   color-scheme: dark;
   font-family: var(--font);
   font-synthesis: none;
+  font-variant-numeric: lining-nums;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -109,7 +146,7 @@ svg {
   top: calc(8px + env(safe-area-inset-top, 0px));
   left: 50%;
   transform: translateX(-50%);
-  height: 52px;
+  height: 60px;
   display: flex;
   align-items: center;
   gap: 16px;
@@ -126,27 +163,36 @@ svg {
 #hud .stat.right {
   align-items: flex-end;
   min-width: 88px;
+  flex-shrink: 0;
+}
+#hud .stat,
+#hud .buttons {
+  flex-shrink: 0;
 }
 .label {
-  font-size: 11px;
-  font-weight: 500;
-  font-stretch: 112%;
-  letter-spacing: 0.12em;
+  font-size: var(--t-micro);
+  font-weight: 600;
+  letter-spacing: 0.09em;
   text-transform: uppercase;
   color: var(--dim);
   white-space: nowrap;
   line-height: 1;
 }
 #hud .num {
-  font-size: 26px;
-  font-weight: 650;
-  font-stretch: 108%;
+  /* scales with the board so a long score never runs into the drops */
+  font-size: clamp(20px, calc(var(--bw) * 0.06), 28px);
+  font-weight: 600;
   line-height: 1;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums lining-nums;
+  font-family: var(--font-display);
+  font-variation-settings: var(--number-axes);
+  letter-spacing: -0.01em;
 }
 #hud .progress {
   flex: 1;
   min-width: 0;
+  /* never spill into the score column: clip rather than overlap */
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -192,11 +238,11 @@ svg {
   gap: 8px;
   justify-content: space-between;
   align-items: center;
-  height: 14px;
-  font-size: 13px;
+  height: 18px;
+  font-size: var(--t-body);
   font-weight: 500;
   line-height: 1;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums lining-nums;
 }
 #pct {
   color: var(--ink);
@@ -214,6 +260,7 @@ svg {
   display: flex;
   gap: 12px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums lining-nums;
 }
 #powers span {
   display: inline-flex;
@@ -236,14 +283,15 @@ svg {
   gap: 2px;
   color: var(--coral);
   font-weight: 600;
+  font-variant-numeric: tabular-nums lining-nums;
 }
 #lives span {
   margin-left: 2px;
 }
 #lives svg,
 svg.drop {
-  width: 13px;
-  height: 15px;
+  width: 16px;
+  height: 18px;
   fill: currentColor;
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5));
 }
@@ -315,26 +363,23 @@ button.icon:active {
 
 #bay-labels {
   position: fixed;
-  display: flex;
-  justify-content: space-between;
-  padding: 0 1.2em;
-  font-weight: 500;
-  font-stretch: 112%;
-  letter-spacing: 0.12em;
+  height: 1.2em;
+  font-weight: 600;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--dim);
   pointer-events: none;
   transition: opacity 0.4s var(--ease-out);
 }
-#bay-labels b {
-  font-weight: 600;
-  color: var(--soft);
+/* hud.ts places each label over its chips */
+#bay-labels span {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  white-space: nowrap;
 }
-#bay-labels em {
-  font-style: normal;
-  font-weight: 600;
-  color: var(--amber);
-  margin-left: 0.6em;
+#bay-labels .lbl-ink {
+  color: var(--soft);
 }
 
 /* ---------- popups ---------- */
@@ -347,13 +392,16 @@ button.icon:active {
 .popup {
   position: absolute;
   transform: translate(-50%, -50%);
-  font-weight: 700;
-  font-stretch: 110%;
+  font-weight: 650;
   white-space: nowrap;
   text-shadow:
     0 0 14px currentColor,
     0 2px 3px rgba(0, 0, 0, 0.6);
   animation: pop 1.5s var(--ease-out) forwards;
+  font-family: var(--font-display);
+  font-variation-settings: var(--display-axes);
+  font-variant-numeric: lining-nums;
+  letter-spacing: -0.01em;
 }
 @keyframes pop {
   0% {
@@ -390,27 +438,41 @@ button.icon:active {
   animation: toast 2.4s var(--ease-out) forwards;
 }
 #toast .t1 {
-  font-size: clamp(34px, 8vw, 58px);
-  font-weight: 700;
-  font-stretch: 125%;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: clamp(40px, 10vw, 68px);
+  font-weight: 600;
+  letter-spacing: -0.02em;
   line-height: 1;
   text-shadow:
     0 0 28px rgba(140, 170, 255, 0.6),
     0 3px 6px rgba(0, 0, 0, 0.5);
+  font-family: var(--font-display);
+  font-variation-settings:
+    var(--display-axes),
+    'opsz' 144;
 }
 #toast .t2 {
-  font-size: 15px;
-  font-weight: 500;
+  font-size: var(--t-lead);
+  font-weight: 450;
   color: var(--soft);
-  letter-spacing: 0.04em;
-  margin-top: 10px;
+  margin-top: 8px;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
 }
 #toast .t2 b {
   color: var(--ink);
   font-weight: 600;
+}
+/* a level with bouncy walls says so up front */
+#toast .t3 {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 3px 10px;
+  border-radius: 99px;
+  font-size: var(--t-micro);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--bouncy);
+  border: 1.5px dashed var(--bouncy);
 }
 @keyframes toast {
   0% {
@@ -439,7 +501,7 @@ button.icon:active {
   position: fixed;
   top: 30%;
   left: 50%;
-  transform: translate(-50%, 54px);
+  transform: translate(-50%, 84px);
   /* left: 50% would otherwise cap the shrink-to-fit width at half the screen */
   width: max-content;
   max-width: calc(100vw - 32px);
@@ -455,32 +517,51 @@ button.icon:active {
 #intro.show {
   animation: intro 4.2s var(--ease-out) forwards;
 }
-#intro .i1 {
-  font-size: 12px;
-  font-weight: 600;
-  font-stretch: 112%;
-  letter-spacing: 0.14em;
+/* two new ideas on one level: a little longer to read both */
+#intro.show.two {
+  animation-duration: 6.5s;
+}
+
+/* a small tracked kicker over the card's title */
+#intro .i0 {
+  font-size: var(--t-micro);
+  font-weight: 700;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
+  color: var(--dim);
+  margin-bottom: 2px;
+}
+#intro .i2 + .i0 {
+  margin-top: 10px;
+}
+#intro .i1 {
+  font-size: var(--t-h3);
+  font-weight: 600;
+  letter-spacing: -0.005em;
   color: var(--amber);
+  font-family: var(--font-display);
+  font-variation-settings: var(--display-axes);
+  line-height: 1.15;
 }
 #intro .i2 {
-  font-size: 15px;
-  color: var(--ink);
-  margin-top: 3px;
+  font-size: var(--t-body);
+  color: var(--soft);
+  margin-top: 4px;
+  line-height: 1.4;
 }
 @keyframes intro {
   0%,
   18% {
     opacity: 0;
-    transform: translate(-50%, 66px);
+    transform: translate(-50%, 96px);
   }
   28% {
     opacity: 1;
-    transform: translate(-50%, 54px);
+    transform: translate(-50%, 84px);
   }
   85% {
     opacity: 1;
-    transform: translate(-50%, 54px);
+    transform: translate(-50%, 84px);
   }
   100% {
     opacity: 0;
@@ -493,6 +574,8 @@ button.icon:active {
   position: fixed;
   inset: 0;
   display: grid;
+  /* one viewport-sized cell: a tall hidden panel (the title) must not resize it and push the others around */
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   pointer-events: none;
   transition: background 0.5s var(--ease-out);
@@ -505,6 +588,8 @@ button.icon:active {
 }
 .panel {
   grid-area: 1 / 1;
+  max-height: 100%;
+  overflow-y: auto;
   text-align: center;
   opacity: 0;
   pointer-events: none;
@@ -556,6 +641,14 @@ button.icon:active {
   font-size: clamp(14px, calc(var(--bw) * 0.04), 19px);
   background: linear-gradient(180deg, rgba(5, 6, 12, 0.6) 0%, rgba(5, 6, 12, 0) 22%);
 }
+/* still scrolls on short screens, but no scrollbar flashing in while the
+   content slides up on entry */
+.panel[data-panel='title'] {
+  scrollbar-width: none;
+}
+.panel[data-panel='title']::-webkit-scrollbar {
+  display: none;
+}
 /* scrim behind the rules only, so the demo stays visible above them */
 .panel[data-panel='title'] .brief::before {
   content: '';
@@ -588,11 +681,13 @@ h1 {
   /* sized to the board: the wordmark spans ~86% of its width */
   font-size: clamp(32px, calc(var(--bw) * 0.122), 88px);
   font-weight: 700;
-  font-stretch: 120%;
-  letter-spacing: 0.01em;
-  line-height: 0.95;
-  text-transform: uppercase;
+  letter-spacing: -0.03em;
+  line-height: 1;
   white-space: nowrap;
+  font-family: var(--font-display);
+  font-variation-settings:
+    var(--display-axes),
+    'opsz' 144;
 }
 h1 .ink {
   color: var(--ink-current);
@@ -608,13 +703,42 @@ h1 .bound {
   color: var(--ink);
   text-shadow: 0 4px 10px rgba(0, 0, 0, 0.5);
 }
+/* the wordmark and tagline sit above the rules' scrim (which starts well
+   above the rules so the demo fades out behind them) */
+.panel[data-panel='title'] .mast {
+  position: relative;
+  z-index: 1;
+}
+/* key + action pairs wrap as units, never "• slide" alone on a line */
+.keys .kv {
+  white-space: nowrap;
+}
+.keys {
+  text-wrap: balance;
+}
+/* the mouse key list: groups laid out with gaps rather than separator dots,
+   so a wrap never leaves a dangling "•" at the start or end of a line */
+body:not(.touch) p.keys.mouse-only {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  column-gap: 16px;
+  row-gap: 2px;
+}
+.keys.mouse-only .sep {
+  display: none;
+}
 .tag {
   margin: 0.6em 0 0;
-  font-size: 1.07em;
+  font-size: 1.12em;
   font-weight: 400;
-  letter-spacing: 0.03em;
+  letter-spacing: 0;
   color: var(--soft);
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8);
+  font-family: var(--font-display);
+  font-variation-settings:
+    'SOFT' 100,
+    'opsz' 24;
 }
 
 .brief {
@@ -666,7 +790,7 @@ h1 .bound {
 .more {
   margin: 0.3em 0 1.4em 1.38em;
   font-size: 0.87em;
-  line-height: 1.45;
+  line-height: 1.42;
   color: var(--dim);
   text-wrap: pretty;
 }
@@ -681,11 +805,9 @@ button.ghost {
   width: 100%;
   margin: 10px 0 0;
   padding: 15px 18px;
-  font-size: 17px;
-  font-weight: 650;
-  font-stretch: 118%;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: var(--t-lead);
+  font-weight: 600;
+  letter-spacing: 0.01em;
   border-radius: var(--radius);
   cursor: pointer;
   transition:
@@ -710,9 +832,9 @@ button.big {
     transform: translateY(-1px);
     filter: brightness(1.07);
     box-shadow:
-      0 14px 34px -8px rgba(var(--ink-current-rgb), 0.75),
-      inset 0 1px 0 rgba(255, 255, 255, 0.45),
-      inset 0 -2px 0 rgba(0, 0, 0, 0.15);
+      0 5px 0 rgba(0, 0, 0, 0.32),
+      0 14px 28px -12px rgba(var(--ink-current-rgb), 0.75),
+      inset 0 1px 0 rgba(255, 255, 255, 0.3);
   }
   button.ghost:hover {
     color: var(--ink);
@@ -745,8 +867,8 @@ button.ghost:active {
   text-align: center;
   font-size: 0.93em;
   font-weight: 600;
-  letter-spacing: 0.06em;
   color: var(--amber);
+  font-variant-numeric: tabular-nums lining-nums;
 }
 .best:empty {
   display: none;
@@ -756,7 +878,7 @@ button.ghost:active {
   font-size: 0.8em;
   color: var(--dim);
   text-align: center;
-  line-height: 1.8;
+  line-height: 1.7;
 }
 .keys .sep {
   display: inline-block;
@@ -788,17 +910,20 @@ kbd {
 
 h2 {
   margin: 0 0 18px;
-  font-size: 30px;
-  font-weight: 650;
-  font-stretch: 112%;
+  font-size: var(--t-h2);
+  font-weight: 600;
   line-height: 1.1;
-  letter-spacing: 0.005em;
+  letter-spacing: -0.015em;
   text-wrap: balance;
+  font-family: var(--font-display);
+  font-variation-settings:
+    var(--display-axes),
+    'opsz' 72;
 }
 .stats {
   margin: 0 0 6px;
   text-align: left;
-  font-size: 16px;
+  font-size: var(--t-body);
 }
 .stats > div {
   display: flex;
@@ -813,7 +938,7 @@ h2 {
 .stats dd {
   margin: 0;
   font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums lining-nums;
 }
 .stats .hl {
   border-bottom: 0;
@@ -822,8 +947,10 @@ h2 {
   color: var(--soft);
 }
 .stats .hl dd {
-  font-size: 22px;
+  font-size: 24px;
   color: var(--amber);
+  font-family: var(--font-display);
+  font-variation-settings: var(--number-axes);
 }
 .sub {
   display: flex;
@@ -837,19 +964,36 @@ h2 {
   color: var(--coral);
 }
 .final {
-  font-size: 60px;
-  font-weight: 700;
-  font-stretch: 110%;
+  font-size: 64px;
+  font-weight: 650;
   line-height: 1;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums lining-nums;
   text-shadow: 0 0 26px rgba(150, 165, 255, 0.45);
+  font-family: var(--font-display);
+  font-variation-settings:
+    var(--number-axes),
+    'opsz' 144;
+  letter-spacing: -0.02em;
+}
+.popline {
+  display: none;
+  margin: 10px 0 0;
+  font-size: var(--t-lead);
+  font-weight: 600;
+  color: var(--amber);
+  text-shadow: 0 0 18px rgba(255, 190, 90, 0.45);
+  font-family: var(--font-display);
+  font-variation-settings: var(--display-axes);
+}
+.popline.show {
+  display: block;
 }
 .newbest {
   display: none;
   margin-top: 8px;
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: 0.12em;
+  font-size: var(--t-micro);
+  font-weight: 700;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--amber);
   animation: pulse 1s ease-in-out infinite alternate;
@@ -903,13 +1047,28 @@ body.touch .mouse-only {
   #hud .num {
     font-size: 20px;
   }
-  /* the white notch on the bar already marks the target */
-  #pct small {
-    display: none;
-  }
   #hud .row,
   #powers {
     gap: 6px;
+  }
+  /* hud.ts moves the drops under the level number on phones */
+  #hud .stat.left #lives {
+    font-size: 13px;
+    line-height: 1;
+  }
+  /* phones: pause is the only bar button; theme and sound live in the pause menu */
+  #hud .hud-extra {
+    display: none;
+  }
+  #hud .row {
+    font-size: 14px;
+  }
+  #lives svg {
+    width: 12px;
+    height: 14px;
+  }
+  #hud .num {
+    font-size: 19px;
   }
   #powers span {
     gap: 2px;
@@ -991,4 +1150,357 @@ body.touch .mouse-only {
 }
 #debug.slow {
   color: #ff8a8a;
+}
+
+/* ---------- menus: typeset like printed cards ----------
+   Fraunces is the menu voice (headings, buttons, figures); its italic is the
+   aside / pencil-note voice; Bricolage carries the small labels. */
+.panel.card {
+  padding: 30px 28px 24px;
+  border-radius: 18px;
+  /* a printed card: a fine inner rule a few px inside the edge */
+  box-shadow:
+    0 28px 70px -18px rgba(0, 0, 0, 0.85),
+    inset 0 0 0 1px var(--line),
+    inset 0 0 0 6px var(--surface),
+    inset 0 0 0 7px var(--line);
+}
+.panel.card h2 {
+  margin: 0;
+  font-size: 34px;
+  font-weight: 560;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  font-variation-settings:
+    'SOFT' 100,
+    'WONK' 1,
+    'opsz' 96;
+}
+/* ornament rule: hairlines either side of a small inked diamond */
+.orn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px auto 16px;
+  width: 62%;
+  color: var(--dim);
+}
+.orn::before,
+.orn::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: currentColor;
+  opacity: 0.55;
+}
+.orn i {
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  background: var(--ink-current);
+  border-radius: 1px;
+}
+/* italic asides and pencil notes */
+.aside,
+.panel.card .sub,
+.popline,
+.newbest {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 420;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.aside {
+  margin: -4px 0 18px;
+  font-size: var(--t-lead);
+  color: var(--soft);
+}
+.panel.card .sub {
+  font-size: var(--t-lead);
+  gap: 0.28em;
+}
+.popline {
+  font-size: 19px;
+  font-weight: 500;
+  font-variation-settings: 'WONK' 1;
+}
+.newbest {
+  font-size: 20px;
+  font-weight: 500;
+  margin-top: 4px;
+  transform: rotate(-2.5deg);
+}
+/* the stats as a ledger: label, dotted leader, figure */
+.stats {
+  margin: 0 0 8px;
+}
+.stats > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 0;
+}
+.stats dt {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 8px;
+  font-size: var(--t-body);
+  color: var(--soft);
+}
+.stats dt::after {
+  content: '';
+  flex: 1;
+  border-bottom: 1.5px dotted var(--line-hi);
+  transform: translateY(-3px);
+}
+.stats dd {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 560;
+  font-variation-settings:
+    var(--number-axes),
+    'opsz' 36;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.stats .hl {
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-hi);
+}
+.stats .hl dt {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: var(--t-lead);
+  color: var(--ink);
+}
+.stats .hl dt::after {
+  border-bottom-color: transparent;
+}
+.stats .hl dd {
+  font-size: 28px;
+  font-weight: 620;
+  font-variation-settings:
+    var(--number-axes),
+    'opsz' 72;
+}
+.final {
+  font-size: 72px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  font-variation-settings:
+    'SOFT' 100,
+    'WONK' 0,
+    'opsz' 144;
+}
+/* buttons: Fraunces labels on inked blocks with a printed offset that presses in */
+button.big,
+button.ghost {
+  font-family: var(--font-display);
+  font-size: 19px;
+  letter-spacing: 0;
+  border-radius: 12px;
+}
+button.big {
+  font-weight: 600;
+  font-variation-settings:
+    'SOFT' 100,
+    'WONK' 1,
+    'opsz' 36;
+  box-shadow:
+    0 4px 0 rgba(0, 0, 0, 0.32),
+    0 12px 24px -12px rgba(var(--ink-current-rgb), 0.7),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+button.big:active {
+  transform: translateY(3px);
+  box-shadow:
+    0 1px 0 rgba(0, 0, 0, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+button.ghost {
+  font-style: italic;
+  font-weight: 450;
+  font-size: var(--t-lead);
+  padding: 12px;
+}
+.best {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 500;
+  font-size: 1em;
+}
+/* the title screen's Play button is the biggest call to action */
+.panel[data-panel='title'] button.big {
+  font-size: 1.3em;
+}
+/* intro card kicker: a pencil note, not a tracked label */
+#intro .i0 {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 450;
+  font-size: var(--t-small);
+  letter-spacing: 0;
+  text-transform: none;
+}
+#intro .i1 {
+  font-size: 22px;
+  font-weight: 580;
+  font-variation-settings:
+    'SOFT' 100,
+    'WONK' 1,
+    'opsz' 48;
+}
+#toast .t2 {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 420;
+}
+#toast .t2 b {
+  font-style: normal;
+  font-weight: 600;
+}
+
+/* ---------- light theme: paper and real ink ----------
+   main.ts sets data-theme on <html>. The board's own colours come from the
+   WebGL composite; these tokens match its paper and its ink shades
+   (displayColor() in config.ts), and swap the glows for soft ink shadows. */
+:root[data-theme='light'] {
+  --bg: #e6e0d4;
+  --surface: #f7f3ea;
+  --surface-hi: #fbf8f1;
+  --line: rgba(40, 34, 28, 0.14);
+  --line-hi: rgba(40, 34, 28, 0.28);
+  --ink: #1d1a22;
+  --soft: #3d3843;
+  --dim: #6f6873;
+  --coral: #7a1f29;
+  --amber: #7a4919;
+  --mint: #147757;
+  --sky: #1b3572;
+  --violet: #5c2272;
+  --freeze: #2c6c94;
+  --hard: #8a6312;
+  --bouncy: #2e2a33;
+  color-scheme: light;
+}
+:root[data-theme='light'] #hud .bar {
+  background: rgba(40, 34, 28, 0.1);
+  box-shadow: inset 0 1px 2px rgba(40, 34, 28, 0.25);
+}
+:root[data-theme='light'] #fill,
+:root[data-theme='light'] #hud.reached #fill {
+  box-shadow: none;
+}
+:root[data-theme='light'] #target {
+  box-shadow: 0 0 0 1.5px var(--surface);
+}
+:root[data-theme='light'] #lives svg,
+:root[data-theme='light'] svg.drop {
+  filter: none;
+}
+:root[data-theme='light'] button.icon {
+  background: rgba(255, 252, 245, 0.7);
+}
+@media (hover: hover) {
+  :root[data-theme='light'] button.icon:hover {
+    background: #fff;
+  }
+}
+/* text over the board: no glows; a paper-coloured outline keeps it legible on any ink */
+:root[data-theme='light'] .popup {
+  -webkit-text-stroke: 4px var(--surface);
+  paint-order: stroke fill;
+  text-shadow:
+    0 1px 0 var(--surface),
+    0 0 6px var(--surface);
+}
+:root[data-theme='light'] #toast .t1 {
+  color: var(--ink);
+  text-shadow:
+    0 0 4px var(--surface),
+    0 0 18px var(--surface);
+}
+:root[data-theme='light'] #toast .t2,
+:root[data-theme='light'] .tag {
+  text-shadow: 0 0 6px var(--surface);
+}
+:root[data-theme='light'] #intro {
+  background: rgba(251, 248, 241, 0.95);
+  box-shadow: 0 12px 30px -12px rgba(40, 34, 28, 0.35);
+}
+:root[data-theme='light'] #overlay.dim {
+  background: radial-gradient(ellipse at center, rgba(235, 229, 218, 0.35), rgba(225, 218, 205, 0.75));
+}
+:root[data-theme='light'] .panel[data-panel='title'] {
+  background: linear-gradient(180deg, rgba(247, 243, 234, 0.7) 0%, rgba(247, 243, 234, 0) 22%);
+}
+:root[data-theme='light'] .panel[data-panel='title'] .brief::before {
+  background: linear-gradient(180deg, rgba(247, 243, 234, 0), rgba(247, 243, 234, 0.88) 9em, rgba(247, 243, 234, 0.96));
+}
+:root[data-theme='light'] h1 .ink {
+  text-shadow: 0 2px 0 rgba(var(--ink-current-rgb), 0.18);
+}
+:root[data-theme='light'] h1 .bound {
+  text-shadow: none;
+}
+:root[data-theme='light'] button.big {
+  color: #fbf8f1;
+  /* an inked block with a printed offset beneath it */
+  box-shadow:
+    0 4px 0 rgba(40, 34, 28, 0.38),
+    0 10px 20px -12px rgba(var(--ink-current-rgb), 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+:root[data-theme='light'] button.big:active {
+  box-shadow:
+    0 1px 0 rgba(40, 34, 28, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+:root[data-theme='light'] .panel.card {
+  box-shadow:
+    0 24px 60px -20px rgba(40, 34, 28, 0.45),
+    inset 0 0 0 1px var(--line),
+    inset 0 0 0 6px var(--surface),
+    inset 0 0 0 7px var(--line);
+}
+:root[data-theme='light'] .final,
+:root[data-theme='light'] .popline,
+:root[data-theme='light'] .newbest {
+  text-shadow: none;
+}
+
+/* theme toggle icon: show the mode you would switch to */
+button.btn-theme .moon,
+:root[data-theme='light'] button.btn-theme .sun {
+  display: none;
+}
+:root[data-theme='light'] button.btn-theme .moon {
+  display: block;
+}
+button.btn-theme svg path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+button.btn-theme .moon path {
+  fill: currentColor;
+  stroke: none;
+}
+.title-theme {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  opacity: 1;
+}
+
+/* theme and sound toggles in the pause menu */
+.pause-toggles {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 16px;
 }

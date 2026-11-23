@@ -47,6 +47,7 @@ export class Grid {
   private gen = 1;
   private queue = new Int32Array(this.n);
   private dist = new Int32Array(this.n);
+  private cost = new Int32Array(this.n);
 
   constructor() {
     this.reset();
@@ -360,11 +361,27 @@ export class Grid {
       regions.push({ cells: tl, cx: (sx / tl + 0.5) * CELL, cy: (sy / tl + 0.5) * CELL });
     }
 
+    // Pour: ink runs down from where it enters each pocket (the sealing
+    // ribbon, or a pocket's top rim), spreads sideways more slowly and wicks
+    // upward last. Rescaled so the slowest cell lands when the old radial
+    // spread would have, keeping the pacing.
+    let maxDist = 0;
+    const entry: number[] = [];
+    for (let i = 0; i < this.n; i++) {
+      if (tag[i] !== cap) continue;
+      if (dist[i] > maxDist) maxDist = dist[i];
+      // next to the ribbon, or a rim-seeded pocket's top edge
+      if (dist[i] === 1 || (dist[i] === 0 && i >= GW && state[i - GW] !== EMPTY)) entry.push(i);
+    }
+    if (entry.length === 0) for (let i = 0; i < this.n; i++) if (tag[i] === cap && dist[i] <= 1) entry.push(i);
+    const maxCost = this.pour(entry, (i) => tag[i] === cap);
+    const k = maxCost > 0 ? maxDist / maxCost : 0;
+
     // Commit.
     let maxReveal = 0;
     for (let i = 0; i < this.n; i++) {
       if (tag[i] !== cap) continue;
-      const d = Math.max(0, dist[i]);
+      const d = Math.max(0, this.cost[i] * k);
       const delay = 0.04 + Math.pow(d, 0.88) * REVEAL_PER_CELL;
       state[i] = SOLID;
       this.color[i] = colorIdx;
@@ -413,17 +430,84 @@ export class Grid {
         queue[qt++] = j;
       }
     }
+    // the flood pours down too (same pacing as the old radial spread)
+    let maxDist = 0;
+    const entry: number[] = [];
+    for (let k = 0; k < qt; k++) {
+      const i = queue[k];
+      if (state[i] !== EMPTY) continue;
+      if (dist[i] > maxDist) maxDist = dist[i];
+      if (dist[i] === 1 && i >= GW && state[i - GW] !== EMPTY) entry.push(i);
+    }
+    if (entry.length === 0) for (let k = 0; k < qt; k++) if (state[queue[k]] === EMPTY && dist[queue[k]] === 1) entry.push(queue[k]);
+    const maxCost = this.pour(entry, (i) => this.tag[i] === g && state[i] === EMPTY);
+    const scale = maxCost > 0 ? maxDist / maxCost : 0;
     for (let k = 0; k < qt; k++) {
       const i = queue[k];
       if (state[i] !== EMPTY) continue;
       state[i] = SOLID;
-      const delay = 0.05 + Math.pow(dist[i], 0.9) * REVEAL_PER_CELL * 1.2;
+      const delay = 0.05 + Math.pow(this.cost[i] * scale, 0.9) * REVEAL_PER_CELL * 1.2;
       this.revealAt[i] = t + delay;
       this.flashAt[i] = t + delay;
       filled++;
     }
     this.solidInterior += filled;
     return filled;
+  }
+
+  /**
+   * Weighted flood (Dial's algorithm) from `seeds` over cells where `inside`
+   * holds, writing each cell's cost into this.cost and returning the largest.
+   * Moving down is cheap, sideways dearer and up dearest, so the front runs
+   * downward like liquid on a tilted page. The downward cost wavers smoothly
+   * along x (a wavy leading edge), and a few columns are cheaper still: drips
+   * that run ahead of the front. Unreached cells get the largest cost.
+   */
+  pour(seeds: number[], inside: (i: number) => boolean): number {
+    const cost = this.cost;
+    const UNSET = 0x3fffffff;
+    const SIDE = 7;
+    const UP = 15;
+    const ph = Math.random() * 100;
+    const down = new Int32Array(GW);
+    for (let x = 0; x < GW; x++) {
+      const wave = 0.5 + 0.5 * Math.sin(x * 0.31 + ph) * Math.sin(x * 0.11 + ph * 1.7);
+      down[x] = 3 + Math.round(wave * 3);
+      if (Math.random() < 0.06) down[x] = 2; // a drip
+    }
+    for (let i = 0; i < this.n; i++) if (inside(i)) cost[i] = UNSET;
+    const start: number[] = [];
+    for (const i of seeds) {
+      if (!inside(i) || cost[i] === 0) continue;
+      cost[i] = 0;
+      start.push(i);
+    }
+    const buckets: number[][] = [start];
+    let maxCost = 0;
+    for (let c = 0; c < buckets.length; c++) {
+      const b = buckets[c];
+      if (!b) continue;
+      for (let k = 0; k < b.length; k++) {
+        const i = b[k];
+        if (cost[i] !== c) continue; // stale entry
+        if (c > maxCost) maxCost = c;
+        const cx = i % GW;
+        const relax = (j: number, w: number) => {
+          if (!inside(j)) return;
+          const nc = c + w;
+          if (nc < cost[j]) {
+            cost[j] = nc;
+            (buckets[nc] ??= []).push(j);
+          }
+        };
+        if (i < this.n - GW) relax(i + GW, down[cx]);
+        if (cx > 0) relax(i - 1, SIDE);
+        if (cx < GW - 1) relax(i + 1, SIDE);
+        if (i >= GW) relax(i - GW, UP);
+      }
+    }
+    for (let i = 0; i < this.n; i++) if (inside(i) && cost[i] === UNSET) cost[i] = maxCost;
+    return maxCost;
   }
 
   private visit(j: number, g: number, qt: number) {

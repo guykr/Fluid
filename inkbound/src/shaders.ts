@@ -54,6 +54,7 @@ uniform vec2 uArena;
 uniform float uBayH;
 uniform vec3 uWisps[10];
 uniform float uPx; // world units per pixel
+uniform float uLight; // 1 = paper theme: output is ink density, not light
 out vec4 o;
 ${NOISE}
 ${RIPPLES}
@@ -99,6 +100,19 @@ void main(){
     col = mix(vec3(0.05, 0.052, 0.09), vec3(0.025, 0.026, 0.05), k);
     col += vec3(0.04, 0.045, 0.08) * (1.0 - smoothstep(0.0, 0.08, k));
   }
+  if (uLight > 0.5) {
+    // paper: almost no ink. A faint grey surround frames the sheet, the bay
+    // is a slightly toned strip, and the dot lattice is a light pencil grid
+    // that darkens near wisps.
+    vec3 grey = vec3(0.55, 0.55, 0.6);
+    if (inArena > 0.5) {
+      col = col * 0.14 + grey * 0.012;
+    } else if (p.y > uArena.y && p.y < uArena.y + uBayH && p.x > 0.0 && p.x < uArena.x) {
+      col = grey * 0.05;
+    } else {
+      col = grey * (0.1 + 0.04 * n0);
+    }
+  }
   o = vec4(col, 1.0);
 }`;
 
@@ -124,6 +138,10 @@ uniform float uCell;
 uniform float uTime;
 uniform vec3 uWipe; // centre xy, radius
 uniform float uHard; // 1 while the wet ink is hardened
+uniform float uLight; // paper theme: brightness here is ink density
+uniform vec2 uArena;
+uniform float uBouncy; // 1 on levels with bouncy walls
+uniform vec3 uWallHit; // last rebound: xy, seconds since
 out vec4 o;
 ${NOISE}
 ${RIPPLES}
@@ -160,7 +178,9 @@ void main(){
   vec2 cw = c + w * 1.35;
 
   vec3 F = fld(cw);
-  if (F.r < 0.02 && F.g < 0.02) { o = vec4(0.0); return; }
+  // (bouncy walls draw a strip a little past the border, so keep going there)
+  float edgeD = min(min(vWorld.x, uArena.x - vWorld.x), min(vWorld.y, uArena.y - vWorld.y));
+  if (F.r < 0.02 && F.g < 0.02 && !(uBouncy > 0.5 && edgeD < 20.0)) { o = vec4(0.0); return; }
 
   const float e = 0.55;
   vec3 Fx = fld(cw + vec2(e, 0.0));
@@ -186,9 +206,17 @@ void main(){
   col += (base * 0.9 + 0.3) * F.b; // fresh-fill flash
   col += base * rg * 0.5;
 
+  if (uLight > 0.5) {
+    // a flat ink wash: slight granulation, pigment pooling darker at the rim,
+    // and a dark wet line at the pouring front that fades as it settles
+    float gran = 0.9 + 0.2 * noise(c * 1.3) + 0.08 * (marb - 0.5);
+    col = base * 0.82 * gran * mix(1.5, 1.0, edge);
+    col += base * F.b * 0.7;
+  }
   vec4 outc = vec4(col * mS, mS);
-  float halo = smoothstep(0.04, 0.5, F.r) * (1.0 - mS);
-  outc.rgb += base * halo * 0.28;
+  // dark: a soft glow around territory; paper: only a few px of feathering
+  float halo = uLight > 0.5 ? smoothstep(0.3, 0.5, F.r) * (1.0 - mS) * 0.35 : smoothstep(0.04, 0.5, F.r) * (1.0 - mS) * 0.28;
+  outc.rgb += base * halo;
 
   // --- wet ink: bright, emissive and restless
   float thr = 0.42 + 0.06 * sin(uTime * 10.0 + c.x * 0.55 + c.y * 0.45);
@@ -201,10 +229,46 @@ void main(){
   // hardened ink: a moving band of gold across the ribbon
   float band = 0.5 + 0.5 * sin(c.x * 0.35 + c.y * 0.35 - uTime * 9.0);
   wc = mix(wc, vec3(1.25, 1.0, 0.45) * (0.8 + 0.5 * band) + vec3(spw), uHard * 0.55);
+  // paper: wet ink is just denser, glossy-dark ink (no white highlights, which would read as blots)
+  if (uLight > 0.5) wc = mix(base * 1.35 * (0.95 + 0.1 * shimmer), vec3(1.0, 0.8, 0.3) * (0.8 + 0.5 * band), uHard * 0.45);
   outc.rgb = mix(outc.rgb, wc, mW);
   outc.a = max(outc.a, mW);
-  float wHalo = smoothstep(0.0, thr, F.g) * (1.0 - mW);
-  outc.rgb += base * wHalo * 0.9;
+  float wHalo = uLight > 0.5 ? smoothstep(0.25, thr, F.g) * (1.0 - mW) * 0.3 : smoothstep(0.0, thr, F.g) * (1.0 - mW) * 0.9;
+  outc.rgb += base * wHalo;
+
+  // --- bouncy walls: a coil spring drawn along the inside of the border,
+  // which wobbles where a shot just rebounded. Dark: an energised glowing
+  // coil; paper: a bold graphite coil on a terracotta rubber strip.
+  if (uBouncy > 0.5) {
+    vec2 p = vWorld;
+    float dl = p.x, dr = uArena.x - p.x, dtp = p.y, db = uArena.y - p.y;
+    float dE = min(min(dl, dr), min(dtp, db));
+    if (dE < 20.0) {
+      float along = (dE == dl || dE == dr) ? p.y : p.x;
+      float hd = length(p - uWallHit.xy);
+      float age = uWallHit.z;
+      float wob = exp(-hd * hd / 4900.0) * exp(-age * 4.0) * sin(age * 38.0 - hd * 0.12) * 3.5;
+      float zig = abs(fract(along / 20.0 + uTime * 0.1) - 0.5) * 2.0;
+      float lane = 3.0 + zig * 11.0 + wob;
+      // |dE - lane| over the zigzag's slope (11 / 10) gives a roughly even stroke
+      float ln = 1.0 - smoothstep(1.0, 2.2, abs(dE - lane) / 1.49);
+      float band = 1.0 - smoothstep(16.0, 18.5, dE);
+      if (uLight > 0.5) {
+        // a rubbery terracotta strip (lighter and pinker than any ink) with a
+        // bold graphite coil, readable at a glance on paper
+        float lnT = 1.0 - smoothstep(1.4, 2.6, abs(dE - lane) / 1.49);
+        float bandT = 1.0 - smoothstep(17.0, 19.0, dE);
+        // light enough that the coil (paper's darkest graphite) stands out on it
+        outc.rgb = mix(outc.rgb, vec3(1.0, 0.52, 0.38) * 0.24, bandT);
+        outc.rgb = mix(outc.rgb, vec3(0.95), lnT);
+        outc.a = max(outc.a, bandT);
+      } else {
+        float pulse = 0.85 + 0.15 * sin(uTime * 3.0) + exp(-age * 3.0) * exp(-hd * hd / 6400.0) * 1.2;
+        outc.rgb += vec3(0.45, 0.95, 1.05) * ln * 1.3 * pulse + vec3(0.1, 0.25, 0.3) * band * 0.5;
+        outc.a = max(outc.a, ln);
+      }
+    }
+  }
 
   // --- level transition wipe (a hole that grows/shrinks with a glowing rim)
   if (uWipe.z > 0.5){
@@ -266,6 +330,7 @@ flat in int vKind;
 in float vAdd;
 in float vStretch;
 uniform float uTime;
+uniform float uLight; // paper theme: brightness is ink density
 out vec4 o;
 void main(){
   vec3 rgb = vColor.rgb;
@@ -285,7 +350,7 @@ void main(){
     float dif = max(dot(n, L), 0.0);
     float spe = pow(max(dot(reflect(-L, n), vec3(0.0, 0.0, 1.0)), 0.0), 40.0);
     float rim = pow(1.0 - z, 3.0);
-    vec3 c = rgb * (0.25 + 0.7 * dif) + vec3(spe) * 0.9 + rgb * rim * 0.9;
+    vec3 c = uLight > 0.5 ? rgb * (0.55 + 0.25 * dif) + rgb * rim * 0.9 : rgb * (0.25 + 0.7 * dif) + vec3(spe) * 0.9 + rgb * rim * 0.9;
     c += vec3(0.9, 0.95, 1.0) * vParam.x * 1.4; // hit flash
     // inner ring detail
     c += rgb * 0.6 * smoothstep(0.08, 0.0, abs(d - 0.55)) * (0.4 + vParam.x);
@@ -316,15 +381,48 @@ void main(){
     float sw2 = sin(-ang * 3.0 + d * 10.0 + t * 1.9) * 0.5 + 0.5;
     vec3 deep = vColor.rgb * 0.8;
     float rn = clamp(d / rr, 0.0, 1.0);
-    vec3 c = mix(mix(vColor.rgb, vec3(1.0), 0.35), deep, smoothstep(0.05, 0.9, rn));
-    c = mix(c, vec3(1.0), inner * 0.35 + sw * sw2 * 0.15 * (1.0 - rn));
+    vec3 c = mix(mix(vColor.rgb, vec3(1.0), 0.1), deep, smoothstep(0.05, 0.9, rn));
+    c = mix(c, vec3(1.0), inner * 0.12 + sw * sw2 * 0.1 * (1.0 - rn));
     float rim = smoothstep(rr - 0.07, rr - aa, d) * core;
-    c += mix(vColor.rgb, vec3(1.0), 0.45) * rim * 0.9;
+    c += mix(vColor.rgb, vec3(1.0), 0.15) * rim * 0.7;
+    // keep the hue readable under bloom: wisps should read as their ink color, not white
+    c *= 0.82;
     c *= 0.95 + 0.12 * sin(t * 2.0);
     c += vec3(1.0, 0.45, 0.45) * vParam.z * 1.5;
+    if (uLight > 0.5) {
+      // an ink drop: dense body, a darker pooled rim, no halo
+      float body = 0.85 + 0.12 * (sw * sw2) - 0.15 * inner;
+      c = vColor.rgb * body + vColor.rgb * rim * 0.9 + vec3(1.0, 0.45, 0.45) * vParam.z;
+      halo = 0.0;
+    } else {
+      // dark: a solid, softly lit body (dim enough that bloom leaves it
+      // crisp and dark eyes show on it) with a thin bright rim, not a cloud
+      c = vColor.rgb * (0.5 + 0.12 * (sw * sw2)) + mix(vColor.rgb, vec3(1.0), 0.35) * rim * 1.1;
+      c += vec3(1.0, 0.45, 0.45) * vParam.z;
+      halo = exp(-pow(max(d - rr, 0.0) / 0.045, 2.0)) * 0.5;
+    }
     vec3 col = c * core + rgb * halo * (1.0 - core) * (1.0 + vParam.z * 2.0);
     float alpha = core;
     o = vec4(col * vColor.a, alpha * vColor.a);
+    return;
+  } else if (vKind == 11) {
+    // pickup token: a rounded diamond with a bevelled rim. vParam.x = 1 for a
+    // solid fill (icon glyphs), otherwise a two-tone badge.
+    vec2 r = vec2(vLocal.x + vLocal.y, vLocal.y - vLocal.x) * 0.70710678;
+    float h = 0.66, rad = 0.2;
+    vec2 qd = abs(r) - h + rad;
+    float sd = length(max(qd, 0.0)) + min(max(qd.x, qd.y), 0.0) - rad;
+    float aa = fwidth(sd) * 1.2;
+    float m = 1.0 - smoothstep(-aa, aa, sd);
+    vec3 c = rgb;
+    if (vParam.x < 0.5) {
+      float rim = smoothstep(-0.2, -0.08, sd);
+      // dark: gold face with a bright rim; paper: a pale face with a dark rim
+      // paper: a rich ochre-gold face (well clear of sienna ink) with a dark rim
+      c = uLight > 0.5 ? mix(vec3(1.0, 0.78, 0.1) * 0.52, vec3(0.9), rim) : mix(rgb * 0.55, rgb * 1.5, rim);
+      c += (uLight > 0.5 ? vec3(0.0) : vec3(1.0, 0.95, 0.8) * 0.35) * smoothstep(0.35, 0.0, length(vLocal - vec2(-0.2, -0.3)));
+    }
+    o = vec4(c * m * vColor.a, m * vColor.a);
     return;
   } else if (vKind == 3) {
     // capsule ink droplet
@@ -336,8 +434,10 @@ void main(){
     float m = 1.0 - smoothstep(-aa, aa, sd);
     vec2 hl = q - vec2(-0.25, -0.35);
     float spec = exp(-dot(hl, hl) * 6.0);
-    vec3 c = rgb * 1.7 + vec3(spec) * 1.2;
-    float glow = exp(-max(sd, 0.0) * 2.5) * (1.0 - m) * 0.6;
+    // dark strokes (wisp brows) take no highlight
+    vec3 c = rgb * 1.7 + vec3(spec) * 1.2 * min(1.0, max(rgb.r, max(rgb.g, rgb.b)) * 4.0);
+    float glow = uLight > 0.5 ? 0.0 : exp(-max(sd, 0.0) * 2.5) * (1.0 - m) * 0.6;
+    if (uLight > 0.5) c = rgb * 1.2;
     o = vec4(c * m + rgb * glow, m);
     return;
   } else if (vKind == 7) {
@@ -516,13 +616,44 @@ uniform sampler2D uBloom2;
 uniform float uTime;
 uniform float uFlash;
 uniform float uFreeze;
+uniform float uLight;
+uniform vec3 uPaper;
+uniform float uInkDepth;
+uniform float uInkDensity;
 out vec4 o;
+float hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float vnoise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
 vec3 aces(vec3 x){
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 void main(){
   vec3 c = texture(uScene, vUv).rgb;
   vec3 b = texture(uBloom, vUv).rgb * 0.75 + texture(uBloom2, vUv).rgb * 0.6;
+  if (uLight > 0.5) {
+    // Paper theme: read the light-on-black scene as ink soaking into paper.
+    // Brightness = how much ink (saturating), normalised hue * depth = the ink.
+    // Glows and bloom become soft darker halos, like ink feathering.
+    vec3 s = c + vec3(uFlash) * 0.5; // no bloom on paper: it reads as a dark fog
+    float a = max(max(s.r, s.g), s.b);
+    vec3 hue = s / max(a, 1e-4);
+    float amt = 1.0 - exp(-a * uInkDensity);
+    vec3 paper = uPaper;
+    // paper grain: fine fibres plus a soft mottle
+    vec2 fc = gl_FragCoord.xy;
+    float fib = vnoise(fc * vec2(0.9, 0.22)) * 0.6 + vnoise(fc * 0.45) * 0.4;
+    float mot = vnoise(fc * 0.012);
+    paper *= 1.0 - 0.035 * fib - 0.025 * mot;
+    vec2 lv = vUv - 0.5;
+    paper *= 1.0 - 0.1 * pow(length(lv) * 1.35, 2.6);
+    vec3 col = paper * (1.0 - amt * (1.0 - hue * uInkDepth));
+    col = mix(col, col * vec3(0.9, 0.97, 1.04), uFreeze);
+    o = vec4(col, 1.0);
+    return;
+  }
   c += b;
   c += vec3(uFlash);
   vec2 fv = vUv - 0.5;

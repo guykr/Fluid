@@ -1,10 +1,30 @@
 import './style.css';
-import { ARENA_H, MAX_BOUNCES, STEP, WORLD_W } from './config';
+import { ARENA_H, STEP, WORLD_W, currentTheme, setPaletteTheme, type Theme } from './config';
 import { Sound } from './audio';
 import { DebugOverlay } from './debug';
 import { Game } from './game';
 import { Hud } from './hud';
-import { Renderer } from './renderer';
+import { Renderer, SWAP_HALF_W } from './renderer';
+import { SecondaryTouches, TapGate } from './taps';
+
+// ------------------------------------------------------------------ theme
+
+const THEME_KEY = 'inkbound.theme';
+const lightQuery = window.matchMedia('(prefers-color-scheme: light)');
+function savedTheme(): Theme | null {
+  try {
+    const v = localStorage.getItem(THEME_KEY);
+    return v === 'light' || v === 'dark' ? v : null;
+  } catch {
+    return null;
+  }
+}
+function applyTheme(t: Theme) {
+  setPaletteTheme(t);
+  document.documentElement.dataset.theme = t;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'light' ? '#ebe6dc' : '#05060c');
+}
+applyTheme(savedTheme() ?? (lightQuery.matches ? 'light' : 'dark'));
 
 const canvas = document.getElementById('c') as HTMLCanvasElement;
 let renderer: Renderer;
@@ -42,8 +62,27 @@ const hud = new Hud(game, renderer, {
   },
   mute: () => sound.toggleMute(),
   pause: () => togglePause(),
+  theme: () => toggleTheme(),
 });
 hud.setMuted(sound.muted);
+hud.setTheme(currentTheme() === 'light');
+
+function toggleTheme() {
+  const t: Theme = currentTheme() === 'light' ? 'dark' : 'light';
+  applyTheme(t);
+  hud.setTheme(t === 'light');
+  try {
+    localStorage.setItem(THEME_KEY, t);
+  } catch {
+    /* storage unavailable */
+  }
+}
+// follow the system setting until the player picks one
+lightQuery.addEventListener('change', (e) => {
+  if (savedTheme()) return;
+  applyTheme(e.matches ? 'light' : 'dark');
+  hud.setTheme(e.matches);
+});
 const debug = new DebugOverlay(game, renderer);
 
 function togglePause() {
@@ -62,11 +101,31 @@ interface Touchy {
   moved: boolean;
 }
 let active: Touchy | null = null;
+/** Where the aiming finger is (world units): re-aimed every frame so it tracks while the launcher slides. */
+let aimPos: [number, number] | null = null;
+/** Other fingers that land while one is holding to aim. */
+const secondary = new SecondaryTouches();
+/** When the last launcher drag ended (ms): a press right after it is a grab, not a shot. */
+let moveEndedAt = -1e9;
+const FIRE_LOCKOUT_MS = 300;
+/** Single tap = fire (after a short wait), double tap = send the launcher to the nearest wall point. */
+const taps = new TapGate();
+
+/** A still tap on the board: fire it later, or move the launcher if it completes a double tap. */
+function boardTap(e: PointerEvent, wx: number, wy: number) {
+  const r = taps.tap({ t: performance.now(), sx: e.clientX, sy: e.clientY, wx, wy });
+  if (r === 'double') {
+    game.moveLauncherToward(wx, wy);
+    moveEndedAt = performance.now(); // the fire lockout covers the slide
+  }
+}
 /** Last mouse position over the board, so the aim keeps tracking it while the launcher slides. */
 let mouseAim: [number, number] | null = null;
 
 /** How close (world units) a press must be to the turret to grab it. */
-const GRAB_R = 46;
+const GRAB_R = 64;
+/** A mouse press this close to the turret never fires: too easy to mean "grab". */
+const NO_FIRE_R = 96;
 
 function inBay(wy: number) {
   return wy > ARENA_H + 4;
@@ -86,11 +145,8 @@ function setCursor(c: string) {
 }
 
 function bayTap(wx: number) {
-  if (wx < 40 + MAX_BOUNCES * 30 + 20) {
-    game.setBounces((game.bounces + 1) % (MAX_BOUNCES + 1));
-    return true;
-  }
-  if (wx > WORLD_W - 110) {
+  // the LOADED / NEXT chips sit in the middle of the bay: tap them to swap
+  if (Math.abs(wx - WORLD_W / 2) < SWAP_HALF_W) {
     game.swapColors();
     return true;
   }
@@ -110,6 +166,11 @@ canvas.addEventListener('pointerdown', (e) => {
   }
   if (e.pointerType === 'mouse' && e.button !== 0) return;
   const start = { id: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false };
+  // A finger is already holding to aim: this one may only double-tap (move) or press bay buttons.
+  if (active && active.mode === 'aim' && e.pointerType !== 'mouse') {
+    secondary.down(e.pointerId, e.clientX, e.clientY, inBay(wy));
+    return;
+  }
   if (inBay(wy)) {
     active = { ...start, mode: 'bay' };
     return;
@@ -121,22 +182,46 @@ canvas.addEventListener('pointerdown', (e) => {
     setCursor('grabbing');
     return;
   }
+  // The second press of a double tap: handled when it is released (touch) or now (mouse).
+  if (taps.wouldDouble(performance.now(), e.clientX, e.clientY)) {
+    if (e.pointerType === 'mouse') boardTap(e, wx, wy);
+    else active = { ...start, mode: 'aim' };
+    return;
+  }
+  // A press near (but not on) the turret is ambiguous: treat it as a grab, never a shot.
+  // So is any press while the turret is still sliding after a drag, or just after one.
+  if (
+    Math.hypot(wx - game.launcher.x, wy - game.launcher.y) < NO_FIRE_R ||
+    (game.launcher.move === 0 && game.launcherSliding()) ||
+    performance.now() - moveEndedAt < FIRE_LOCKOUT_MS
+  ) {
+    active = { ...start, mode: 'move' };
+    setCursor('grabbing');
+    return;
+  }
   if (e.pointerType === 'mouse') {
     game.aimAt(wx, wy);
-    game.fire();
+    boardTap(e, wx, wy);
     return;
   }
   // touch / pen: aim while held, fire on release
   active = { ...start, mode: 'aim' };
+  aimPos = [wx, wy];
   game.aimAt(wx, wy);
 });
 
 canvas.addEventListener('pointermove', (e) => {
   const [wx, wy] = renderer.screenToWorld(e.clientX, e.clientY);
+  if (secondary.has(e.pointerId)) {
+    secondary.move(e.pointerId, e.clientX, e.clientY);
+    return;
+  }
   if (active && active.id === e.pointerId) {
     if (Math.hypot(e.clientX - active.startX, e.clientY - active.startY) > 8) active.moved = true;
-    if (active.mode === 'aim') game.aimAt(wx, wy);
-    else if (active.moved) game.moveLauncherToward(wx, wy);
+    if (active.mode === 'aim') {
+      aimPos = [wx, wy];
+      game.aimAt(wx, wy);
+    } else if (active.moved) game.moveLauncherToward(wx, wy);
     return;
   }
   if (e.pointerType !== 'mouse') return;
@@ -152,31 +237,39 @@ canvas.addEventListener('pointerleave', () => {
 });
 
 function endPointer(e: PointerEvent, cancelled: boolean) {
+  if (secondary.has(e.pointerId)) {
+    const [wx, wy] = renderer.screenToWorld(e.clientX, e.clientY);
+    if (cancelled || game.phase !== 'playing' || game.paused) {
+      secondary.cancel(e.pointerId);
+      return;
+    }
+    const r = secondary.up(e.pointerId, performance.now(), e.clientX, e.clientY, wx, wy);
+    // no moveEndedAt here: the aiming finger's release must still fire
+    if (r === 'double') game.moveLauncherToward(wx, wy);
+    else if (r === 'bay') bayTap(wx);
+    return;
+  }
   if (!active || active.id !== e.pointerId) return;
   const a = active;
   active = null;
-  if (a.mode === 'move') setCursor('grab');
+  aimPos = null;
+  if (a.mode === 'move') {
+    setCursor('grab');
+    moveEndedAt = performance.now();
+  }
   if (cancelled || game.phase !== 'playing') return;
   const [wx, wy] = renderer.screenToWorld(e.clientX, e.clientY);
   if (a.mode === 'bay') {
     if (!a.moved && !bayTap(wx)) game.moveLauncherToward(wx, wy);
   } else if (a.mode === 'aim' && !inBay(wy)) {
     game.aimAt(wx, wy);
-    game.fire();
+    // a drag-to-aim fires at once; a still tap waits to see if it is a double tap
+    if (a.moved) game.fire();
+    else boardTap(e, wx, wy);
   }
 }
 canvas.addEventListener('pointerup', (e) => endPointer(e, false));
 canvas.addEventListener('pointercancel', (e) => endPointer(e, true));
-
-canvas.addEventListener(
-  'wheel',
-  (e) => {
-    e.preventDefault();
-    if (game.phase !== 'playing' || game.paused) return;
-    game.setBounces(game.bounces + (e.deltaY < 0 ? 1 : -1));
-  },
-  { passive: false },
-);
 
 const held = new Set<string>();
 function updateMove() {
@@ -190,6 +283,11 @@ window.addEventListener('keydown', (e) => {
   if (e.repeat && !e.code.startsWith('Arrow') && e.code !== 'KeyA' && e.code !== 'KeyD') return;
   held.add(e.code);
   updateMove();
+  // a single tap of A/D (or the arrows) steps the launcher a useful distance
+  if (!e.repeat && game.phase === 'playing' && !game.paused) {
+    if (e.code === 'KeyA' || e.code === 'ArrowLeft') game.nudgeLauncher(-1);
+    if (e.code === 'KeyD' || e.code === 'ArrowRight') game.nudgeLauncher(1);
+  }
   switch (e.code) {
     case 'Space':
       e.preventDefault();
@@ -199,6 +297,9 @@ window.addEventListener('keydown', (e) => {
     case 'Escape':
       togglePause();
       break;
+    case 'KeyT':
+      toggleTheme();
+      break;
     case 'KeyM':
       hud.setMuted(sound.toggleMute());
       break;
@@ -207,20 +308,6 @@ window.addEventListener('keydown', (e) => {
       else if (game.phase === 'cleared') document.getElementById('btn-next')!.click();
       else if (game.phase === 'gameover') document.getElementById('btn-again')!.click();
       else if (game.paused) document.getElementById('btn-resume')!.click();
-      break;
-    case 'Digit0':
-    case 'Digit1':
-    case 'Digit2':
-    case 'Digit3':
-      if (game.phase === 'playing') game.setBounces(Number(e.code.slice(5)));
-      break;
-    case 'KeyW':
-    case 'ArrowUp':
-      if (game.phase === 'playing') game.setBounces(game.bounces + 1);
-      break;
-    case 'KeyS':
-    case 'ArrowDown':
-      if (game.phase === 'playing') game.setBounces(game.bounces - 1);
       break;
   }
 });
@@ -296,13 +383,10 @@ function drainEvents() {
         sound.gameOver();
         break;
       case 'levelstart':
-        hud.levelToast(ev.level, ev.target);
+        hud.levelToast(ev.level, ev.target, ev.bouncy);
         break;
       case 'swap':
         sound.swap();
-        break;
-      case 'bounces':
-        sound.click();
         break;
       case 'lives':
         break;
@@ -314,7 +398,7 @@ function drainEvents() {
         sound.bite();
         break;
       case 'intro':
-        hud.intro(ev.title, ev.text);
+        hud.intro(ev.cards);
         break;
     }
   }
@@ -362,6 +446,16 @@ function frame(now: number) {
     requestAnimationFrame(frame);
     return;
   }
+  if (game.phase !== 'playing' || game.paused) {
+    taps.cancel();
+    secondary.clear();
+  } else {
+    const shot = taps.due(performance.now());
+    if (shot) {
+      game.aimAt(shot.wx, shot.wy);
+      game.fire();
+    }
+  }
   const rawDt = (now - last) / 1000;
   const dt = Math.min(rawDt, 0.1);
   last = now;
@@ -375,7 +469,10 @@ function frame(now: number) {
     steps++;
   }
   if (steps >= 12) acc = 0;
-  if (mouseAim && !active && game.phase === 'playing' && !game.paused) game.aimAt(mouseAim[0], mouseAim[1]);
+  if (game.phase === 'playing' && !game.paused) {
+    if (aimPos && active?.mode === 'aim') game.aimAt(aimPos[0], aimPos[1]);
+    else if (mouseAim && !active) game.aimAt(mouseAim[0], mouseAim[1]);
+  }
   renderer.render(game, acc / STEP);
   drainEvents();
   hud.update(dt);

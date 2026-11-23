@@ -2,10 +2,11 @@
 
 A single-player physics arcade game about sealing off the void with living ink.
 
-Fire a ribbon of ink from the launcher, which slides along all four walls. It **bounces** off walls, pegs and your own
-territory like a bubble-shooter shot. When it lands, the wet ink hardens into a wall,
+Fire a ribbon of ink from the launcher, which slides along all four walls. A shot stops at the first wall or piece of your own
+territory it meets, and pegs deflect it along the way. On levels with **bouncy walls** (marked by a coil along
+the edge) it rebounds once first, like a bubble-shooter bank shot. When it lands, the wet ink hardens into a wall,
 and every pocket of the board that has **no wisps inside** floods with color in a
-wave that pours out from the new line. If a wisp touches the ink while it is still
+wave that pours down from the new line, like ink running down paper. If a wisp touches the ink while it is still
 wet, the ink splashes and you lose a drop (a life). Strike a wisp with the tip of the
 shot, though, and it is **knocked aside**, clear of the ribbon.
 
@@ -15,6 +16,16 @@ pocket open: if no other-colored wisp shares it, the pocket floods and the wisp 
 A matching shot that leaves the pocket bigger than that shows "Trap it smaller". While you aim, a pulsing ring marks the
 wisps your loaded ink can pop; swap to the next color to change it. The ink queue
 mostly deals colors that wisps on the board are wearing.
+
+**Telling things apart.** Each kind of moving thing has its own look in both themes:
+
+- **Wisps** (the enemies) are living ink drops with **eyes** that look where they're
+  heading, and they stretch as they travel. Hunters are spiky and scowl; eaters have
+  a chomping mouth.
+- **Power orbs** are **gold rounded-diamond tokens** with an icon (snowflake, diamond,
+  drop). They bob gently and never wear an ink color.
+- **Pegs, bumpers, drifters and spinners** are flat and inert, with no eyes and no glow
+  until a shot strikes them. Drifting pegs show their path as a dotted track.
 
 Fill the target percentage, or pop every wisp, to clear the level.
 
@@ -34,41 +45,44 @@ npm test         # unit tests + a headless gameplay simulation
 | -------------- | --------------------------------------------------- | ---------------------------------- |
 | Aim            | move the mouse                                      | drag on the board                  |
 | Fire           | left click                                          | release                            |
-| Bounces (0–3)  | mouse wheel, `0`–`3`, `W`/`S`                       | tap the dots in the bay            |
 | Swap ink color | right click or `Space`                              | tap **NEXT**                       |
 | Move launcher  | drag it, click off the board, `A`/`D` or arrow keys | drag it, or drag in the bottom bay |
 | Pause / mute   | `P` or `Esc` / `M`                                  | top-right buttons                  |
 
 ### Scoring
 
-- Each captured cell is worth points, multiplied by **×1.5 per bounce** the shot made.
+- Each captured cell is worth 1.5 points (rounded to 5s per pocket).
 - Sealing several pockets at once adds **+25% per extra pocket**.
-- Popping a wisp is worth 250, multiplied by the shot's bounce multiplier.
+- Popping a wisp is worth 375.
 - Clearing a level by popping every wisp adds 1,000.
 - Pegs swallowed by your territory pop for a bonus (+150); spinners and wells pay +200.
 - Each shot that strikes a bumper pays +25.
 - Level clear bonus: remaining drops, level number, and few shots used.
 
-Level 1 is a single wisp on an empty board with a 70% target. Every other level adds a
-wisp, and wisp speed and the fill target rise a little each level. The hostile wisps
-(hunters, eaters) only arrive from level 6, once you have had a few levels with the
-friendlier tools.
+Level 1 is a single wisp on an empty board, and you clear it by popping that wisp (its
+95% fill target is a fallback); on levels 1–2 the ink queue only deals colors the wisps
+wear. Wisps per level: 1, 2, 2, 2, 2, 3, 3, 3, 4 for levels 1–9, then one more every two
+levels (up to 9). From level 2 the fill target starts at 71% and rises 1.2 points a level
+(up to 85%), and wisp speed rises a little each level. The hostile wisps (hunters, eaters)
+only arrive from level 7; on levels 7–8 hunters turn slower and ignore a shot for its first
+0.9 s, and the HUD warns when you are down to your last drop.
 
 ### New mechanics, one per level
 
-| Level | Mechanic                           | What it does                                                                                                                                                                                            |
-| ----- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2     | **Pegs**                           | Static pegs that shots bounce off without using up a bounce. Sealing one inside your territory pops it for +150.                                                                                        |
-| 3     | **Power orbs**                     | Drifting orbs that you claim by sealing them inside your ink (or shooting a trail over them). The power fires when the color wave reaches the orb. Orbs in a pocket that holds a wisp can't be claimed. |
-|       | ❄ Freeze                           | Wisps, drifting pegs and spinners slow to 30% for 6 s (stacks).                                                                                                                                         |
-|       | ◆ Hard ink                         | Your next shot's wet ink can't be splashed: wisps bounce off it, and the shot knocks them harder. Up to 3 charges.                                                                                      |
-|       | ● Drop                             | +1 life.                                                                                                                                                                                                |
-| 4     | **Bumpers** (gold)                 | Springy pegs. A wisp that touches one is flung away, and every shot that strikes one scores +25.                                                                                                        |
-| 5     | **Drifters** (lilac pegs)          | Pegs on slow elliptical orbits, shown by a dotted path. One that wanders into your territory is swallowed for points.                                                                                   |
-| 6     | **Hunters** (spiky, red motes)     | While a shot is in flight they steer toward the nearest wet ink. They turn at a limited rate and get a 30% speed boost. A knocked hunter is dazed for a moment.                                         |
-| 7     | **Spinners** (teal bars)           | Bars rotating about their centre. Shots bounce off them (the aim guide shows where), and they swat wisps along.                                                                                         |
-| 8     | **Eaters** (chomping, green motes) | Each time one bounces off your territory it bites a chunk back into open space (never the border).                                                                                                      |
-| 9     | **Gravity wells**                  | Swirling vortices that curve any shot passing nearby (the aim guide curves too) and pull wisps in. The black core is solid.                                                                             |
+| Level | Mechanic                                          | What it does                                                                                                                                                                                                                                                                                    |
+| ----- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2     | **Pegs**                                          | Static pegs that deflect shots (they never end a shot). Sealing one inside your territory pops it for +150.                                                                                                                                                                                     |
+| 3     | **Power orbs**                                    | Gold rounded-diamond tokens with an icon inside (they bob, never wobble, and never wear an ink color) that you claim by sealing them inside your ink (or shooting a trail over them). The power fires when the color wave reaches the orb. Orbs in a pocket that holds a wisp can't be claimed. |
+|       | ❄ Freeze                                          | Wisps, drifting pegs and spinners slow to 30% for 6 s (stacks).                                                                                                                                                                                                                                 |
+|       | ◆ Hard ink                                        | Your next shot's wet ink can't be splashed: wisps bounce off it, and the shot knocks them harder. Up to 3 charges.                                                                                                                                                                              |
+|       | ● Drop                                            | +1 life.                                                                                                                                                                                                                                                                                        |
+| 4     | **Bouncy walls**                                  | On some levels the walls are springy, shown by a coil along the edge and called out at level start: a shot rebounds once off a wall or your territory before it stops. Levels 4, 6, 11, 12 and 14 are bouncy, then 2 in every 5; hostile ideas always arrive on plain walls.                    |
+| 5     | **Bumpers** (graphite on paper, gold in the dark) | Springy pegs. A wisp that touches one is flung away, and every shot that strikes one scores +25.                                                                                                                                                                                                |
+| 6     | **Drifters** (dotted tracks)                      | Pegs on slow elliptical orbits, shown by a dotted path. One that wanders into your territory is swallowed for points.                                                                                                                                                                           |
+| 7     | **Hunters** (spiky, scowling)                     | While a shot is in flight they steer toward the nearest wet ink. They turn at a limited rate and get a 30% speed boost. A knocked hunter is dazed for a moment.                                                                                                                                 |
+| 8     | **Spinners** (teal bars)                          | Bars rotating about their centre. Shots bounce off them (the aim guide shows where), and they swat wisps along.                                                                                                                                                                                 |
+| 9     | **Eaters** (chomping mouth)                       | Each time one bounces off your territory it bites a chunk back into open space (never the border).                                                                                                                                                                                              |
+| 10    | **Gravity wells**                                 | Swirling vortices that curve any shot passing nearby (the aim guide curves too) and pull wisps in. The black core is solid.                                                                                                                                                                     |
 
 Each mechanic gets an intro card the first time it appears. Level 1 introduces match to pop.
 
@@ -132,9 +146,12 @@ The brief was 60 fps, organic, physically smooth motion, so the game is written
 directly against the GPU with no engine:
 
 - **TypeScript + Vite**: tiny bundle (about 26 KB gzipped), instant dev reloads.
-- **Fredoka** (variable, Latin subset, self-hosted via `@fontsource-variable/fredoka`): the
-  rounded UI face. Its width axis stretches the wordmark and keeps small labels compact.
-  The Artifact build inlines it as a data URI.
+- **Fraunces** (upright and italic) and **Bricolage Grotesque** (variable, Latin subsets,
+  self-hosted via `@fontsource-variable`). Fraunces, a soft and slightly wonky serif, is the
+  game's voice: the wordmark, level titles, menu headings, buttons, scores and stats, with its
+  italic for asides and pencil-note labels. Bricolage Grotesque sets body copy and the small UI.
+  Figures are tabular lining numerals. The Artifact build inlines all three files as data URIs
+  (about 210 KB).
 - **Raw WebGL2**: everything is drawn in about 5 draw calls per frame.
   - **Territory** is a 120×180 grid uploaded as two small textures each frame. A
     fragment shader blurs the field, warps it with animated noise and thresholds
