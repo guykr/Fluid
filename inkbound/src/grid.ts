@@ -1,4 +1,4 @@
-import { BORDER, CELL, GH, GW, PALETTE, REVEAL_PER_CELL } from './config';
+import { BORDER, CELL, GH, GW, INK_CURE_BLEND, INK_CURE_TIME, PALETTE, REVEAL_PER_CELL } from './config';
 
 export const EMPTY = 0;
 export const SOLID = 1;
@@ -105,8 +105,10 @@ export class Grid {
    * Treat each solid cell as a disc and test whether a circle of radius r at
    * (x, y) touches any of them. Returns a smoothed surface normal, which gives
    * natural looking bounces off the blobby territory edge.
+   * Wet ink counts as solid when `includeWet` is set (hard-ink power), or
+   * for cells laid at or before `curedBefore` (ink that has cured).
    */
-  contact(x: number, y: number, r: number, out: ContactOut, includeWet = false): boolean {
+  contact(x: number, y: number, r: number, out: ContactOut, includeWet = false, curedBefore = -Infinity): boolean {
     const D = r + CELL * 0.62;
     const x0 = Math.floor((x - D) / CELL);
     const x1 = Math.floor((x + D) / CELL);
@@ -120,7 +122,7 @@ export class Grid {
         let s: number;
         if (cx < 0 || cy < 0 || cx >= GW || cy >= GH) s = SOLID;
         else s = this.state[cy * GW + cx];
-        if (s === SOLID || (includeWet && s === WET)) {
+        if (s === SOLID || (s === WET && (includeWet || this.wetAt[cy * GW + cx] <= curedBefore))) {
           const dx = x - (cx + 0.5) * CELL;
           const dy = y - (cy + 0.5) * CELL;
           const d = Math.sqrt(dx * dx + dy * dy);
@@ -146,8 +148,8 @@ export class Grid {
     return hit;
   }
 
-  /** True if any WET cell lies within r of (x, y). */
-  wetNear(x: number, y: number, r: number): boolean {
+  /** True if any still-soft WET cell (laid after `softAfter`) lies within r of (x, y). */
+  wetNear(x: number, y: number, r: number, softAfter = -Infinity): boolean {
     if (this.wetList.length === 0) return false;
     const D = r + CELL * 0.5;
     const x0 = Math.max(0, Math.floor((x - D) / CELL));
@@ -156,7 +158,8 @@ export class Grid {
     const y1 = Math.min(GH - 1, Math.floor((y + D) / CELL));
     for (let cy = y0; cy <= y1; cy++) {
       for (let cx = x0; cx <= x1; cx++) {
-        if (this.state[cy * GW + cx] !== WET) continue;
+        const i = cy * GW + cx;
+        if (this.state[i] !== WET || this.wetAt[i] <= softAfter) continue;
         const dx = x - (cx + 0.5) * CELL;
         const dy = y - (cy + 0.5) * CELL;
         if (dx * dx + dy * dy < D * D) return true;
@@ -189,17 +192,28 @@ export class Grid {
     return added;
   }
 
-  /** A wisp touched the wet ink: it splashes away. Returns the cells that were wet. */
-  breakWet(t: number): number[] {
-    const cells = this.wetList.slice();
-    for (const i of cells) {
-      if (this.state[i] === WET) {
+  /**
+   * A wisp touched the soft ink: it splashes away. Cells that had already
+   * cured (laid at or before `curedBefore`) stay, as a thin wall of territory.
+   * Returns the cells that splashed.
+   */
+  breakWet(t: number, curedBefore = -Infinity): number[] {
+    const splashed: number[] = [];
+    for (const i of this.wetList) {
+      if (this.state[i] !== WET) continue;
+      if (this.wetAt[i] <= curedBefore) {
+        this.state[i] = SOLID;
+        this.revealAt[i] = t - 1;
+        this.flashAt[i] = -10;
+        this.solidInterior++;
+      } else {
         this.state[i] = EMPTY;
         this.fadeAt[i] = t;
+        splashed.push(i);
       }
     }
     this.wetList.length = 0;
-    return cells;
+    return splashed;
   }
 
   /** The shot landed: wet ink hardens into territory. Returns the trail cells. */
@@ -611,8 +625,16 @@ export class Grid {
         const f = t - flashAt[i];
         if (f >= 0 && f < 1) flash = (1 - f) * (1 - f);
       } else if (s === WET) {
-        const a = (t - wetAt[i]) / 0.06;
+        const age = t - wetAt[i];
+        const a = age / 0.06;
         wet = a <= 0 ? 0 : a >= 1 ? 1 : a;
+        // curing: crossfade from glossy wet ink to dried territory
+        const k = (age - (INK_CURE_TIME - INK_CURE_BLEND)) / INK_CURE_BLEND;
+        if (k > 0) {
+          const c = k >= 1 ? 1 : k * k * (3 - 2 * k);
+          solid = c;
+          wet *= 1 - c;
+        }
       } else {
         const f = t - fadeAt[i];
         if (f >= 0 && f < 0.45) wet = 1 - f / 0.45;

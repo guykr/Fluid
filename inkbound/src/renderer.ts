@@ -140,6 +140,8 @@ export class Renderer {
   private shakeScale = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.25 : 1;
   private aimPts: number[] = [];
   private aimMarks: number[] = [];
+  /** Power orbs the aim guide passes through this frame. */
+  private aimOrbs = new Set<object>();
   private rippleData = new Float32Array(32);
   private wispData = new Float32Array(30);
   private charge = 0; // launcher channel fill, 0..1
@@ -571,6 +573,7 @@ export class Renderer {
   }
 
   private buildSprites(game: Game, alpha: number, t: number) {
+    this.aimOrbs.clear();
     const paper = currentTheme() === 'light';
     this.paper = paper;
     const bumper = paper ? BUMPER_L : BUMPER;
@@ -588,6 +591,17 @@ export class Renderer {
     if (playing && !game.shot && !game.wipe && game.phase === 'playing') {
       game.predict(this.aimPts, this.aimMarks);
       const pts = this.aimPts;
+      // power orbs on the path: the shot will collect them, so ring them
+      const reach = ORB_RADIUS + SHOT_RADIUS + 4;
+      for (const o of game.orbs) {
+        if (o.claimAt >= 0) continue;
+        for (let i = 0; i < pts.length; i += 3) {
+          if ((pts[i] - o.x) ** 2 + (pts[i + 1] - o.y) ** 2 < reach * reach) {
+            this.aimOrbs.add(o);
+            break;
+          }
+        }
+      }
       for (let i = 0; i < pts.length; i += 3) {
         const d = pts[i + 2];
         const fade = clamp(1.15 - d / 2400, 0.3, 1);
@@ -738,6 +752,7 @@ export class Renderer {
     }
 
     // ---- power orbs
+    const onPath = this.aimOrbs;
     for (const o of game.orbs) {
       const b = clamp((t - o.born) / 0.5, 0, 1);
       if (b <= 0) continue;
@@ -757,6 +772,11 @@ export class Renderer {
       const ts = s * 1.9;
       this.shade(x, by, ts * 0.85);
       this.glow(x, by, ts * 3, TOKEN, (0.35 + 0.15 * Math.sin(t * 3 + o.seed)) * a);
+      if (onPath.has(o)) {
+        // the aim guide runs through it: a pulsing ring says "this shot collects it"
+        const p = 0.5 + 0.5 * Math.sin(t * 7);
+        this.push(x, by, ts * (1.05 + 0.12 * p), K_RING, TOKEN[0] * 1.3, TOKEN[1] * 1.3, TOKEN[2] * 1.3, 0.85, 1, 0, 0, 1, 0.14);
+      }
       this.push(x, by, ts, K_TOKEN, TOKEN[0], TOKEN[1], TOKEN[2], a);
       // the icon is a white glyph on the gold face in both themes
       const ic = this.paper ? 0 : 1.15; // white glyph: paper-white on paper (ink density 0)

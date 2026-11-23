@@ -96,14 +96,16 @@
             <li>
               <i class="d d3"></i
               ><span
-                >When it lands it hardens, and every pocket with <b>no wisps</b> floods with color. Trap a wisp in a
-                <b>small pocket</b> with ink of <b>its own color</b> to <b>pop</b> it. A wisp touching <b>wet ink</b> splashes it and costs
-                a drop.</span
+                >When it lands, every pocket with <b>no wisps</b> floods with color. Trap a wisp in a <b>small pocket</b> with ink of
+                <b>its own color</b> to <b>pop</b> it. Ink <b>dries as it flies</b>: a wisp touching the still-<b>wet</b> part splashes it,
+                costing a drop.</span
               >
             </li>
           </ol>
           <p class="more">Each level brings one new idea, and a card explains it when it arrives.</p>
           <button id="btn-play" class="big">Play</button>
+          <p id="run-info" class="runinfo"></p>
+          <button id="btn-new" class="ghost" hidden>New game</button>
           <p id="title-best" class="best"></p>
           <p class="keys mouse-only">
             <span class="kv"><b>Drag the launcher</b> along any wall</span><span class="sep"></span
@@ -117,6 +119,7 @@
             <b>Drag the launcher</b> to slide it along any wall. Tap <b>Next</b> to swap color. <b>Double-tap</b> the board to send it to
             the nearest wall.
           </p>
+          <button class="linkish btn-reset">Reset progress</button>
         </div>
       </div>
 
@@ -126,6 +129,7 @@
         <p class="aside">The ink will wait.</p>
         <button id="btn-resume" class="big">Resume</button>
         <button class="btn-menu ghost">Quit to menu</button>
+        <button class="danger btn-reset">Reset progress</button>
         <div class="pause-toggles">
           <button class="icon btn-theme" aria-label="Switch to light mode" title="Light / dark (T)">
             <svg class="sun" viewBox="0 0 24 24" aria-hidden="true">
@@ -149,6 +153,14 @@
             </svg>
           </button>
         </div>
+      </div>
+
+      <div class="panel card" data-panel="reset">
+        <h2>Erase progress?</h2>
+        <div class="orn" aria-hidden="true"><i></i></div>
+        <p class="aside">Your saved run, best score and settings will be erased. This can't be undone.</p>
+        <button id="btn-erase" class="danger">Erase everything</button>
+        <button id="btn-keep" class="ghost">Keep my progress</button>
       </div>
 
       <div class="panel card" data-panel="cleared">

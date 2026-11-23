@@ -271,3 +271,69 @@ I checked every panel at 375×812: title, paused and level-cleared in light mode
 | Game over, dark mode | ✅ A serif "The ink ran dry", a big score, an italic "Reached level 2" and a coral "Play again" button. See `qa-screens/retest11-gameover-dark.jpg`.                                                               |
 
 Nit: the title panel shows a thin scrollbar at the right edge at 375×812. It is harmless, but it could be hidden.
+
+---
+
+# Re-test 12: saving progress and resetting it
+
+| Check                           | Result                                                                                                                                                      |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Migration from the old keys     | ✅ `inkbound.best=5000`, `muted=1` and `theme=light` all moved into `inkbound.save.v1`, and the old keys were removed.                                      |
+| The run is saved at level start | ✅ After clearing L1 and pressing Next, the save holds level 2, 19,876 points and 4 lives.                                                                  |
+| Reload, then Continue           | ✅ The title shows "Continue · Level 2", "19,876 points · 4 drops" and New game. Continue resumes L2 with the same score and lives.                         |
+| Game over                       | ✅ The saved run is cleared and the best becomes 19,876.                                                                                                    |
+| Reset progress, pause menu      | ✅ It opens a confirm card ("Erase progress?", Erase everything / Keep my progress). See `qa-screens/retest12-reset-confirm.jpg`.                           |
+| Keep my progress                | ✅ Back to the pause menu, and nothing is erased.                                                                                                           |
+| Erase everything                | ✅ Storage is cleared, the best is 0, sound is back on, the theme follows the system, and the game returns to the title with Play only and the rules shown. |
+
+Bugs:
+
+- **(Medium) Abandoning a run loses its score.** A run at 65,108 points, then a reload and New game, left `records.best` at 19,876. The best only updates at game over, and the title even shows "Best 5,000" under a 19,876-point Continue.
+- **(Low) A big empty gap on the title panel when a run is saved.** The rules are hidden, but the panel keeps its height, leaving about 150 px of blank paper above Continue. See `qa-screens/retest12-continue-gap.jpg`.
+
+---
+
+# Re-test 13: persistence bugs
+
+| Check                                  | Result                                                                                                                                                                    |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Best banked during the run             | ✅ Starting from best 5,000, a 75,108-point run that reached L2 saved `records.best = 75108` and `bestLevel = 2` straight away.                                           |
+| New game after a reload keeps the best | ✅ The run was cleared and the best stayed at 75,108.                                                                                                                     |
+| Title in the Continue state            | ✅ No gap. It shows the logo, Continue · Level 2, "75,108 points · 4 drops", New game and "Best 75,108 · furthest level 2". See `qa-screens/retest13-continue-title.jpg`. |
+
+---
+
+# Re-test 14: keyboard turret movement
+
+I sent synthetic key events and stepped frames by hand at 0.05 s each.
+
+| Check                           | Result                                                                             |
+| ------------------------------- | ---------------------------------------------------------------------------------- |
+| A tap of D                      | ✅ Exactly 10 units.                                                               |
+| Hold for 0.25 s                 | ✅ About 90 units: a slow, precise start.                                          |
+| Hold for 1 s                    | ✅ About 780 units. It ramps to about 950 u/s, so a full lap takes a few seconds.  |
+| Release                         | ✅ Zero drift over the next second, and `launcherSliding()` is false.              |
+| Fire right after releasing      | ✅ The shot fires and is not locked out.                                           |
+| Shift + D (Shift held as a key) | ✅ 90 units in 1 s: fine control.                                                  |
+| Holding through corners         | ✅ Smooth from the top wall to the left wall to the bottom, with no stall or snap. |
+
+Observation:
+
+- **(Low, design) The key direction flips on the top wall.** D always moves the same way around the loop, so on the top wall D moves the turret left on screen, and on the side walls it moves up or down. Consider mapping A/D to screen left/right on the top and bottom walls, plus W/S or the up/down arrows for the side walls. Or keep the loop and show a hint.
+
+---
+
+# Re-test 15: collecting power orbs by hitting them with ink
+
+On L3 I parked the wisps out of the way, placed one orb on a straight-up shot path on a fresh board each time, and stepped the shot at 0.01 s.
+
+| Check                               | Result                                                                                 |
+| ----------------------------------- | -------------------------------------------------------------------------------------- |
+| Freeze orb hit by the ink           | ✅ Claimed in flight, and the freeze is active.                                        |
+| +1 drop orb hit                     | ✅ Claimed, and lives went from 3 to 4.                                                |
+| Hard-ink orb hit                    | ✅ Claimed, and the rest of that ribbon was hard (`shot.hard` became true mid-flight). |
+| A glancing hit, 14 units off-centre | ✅ Claimed.                                                                            |
+| A miss, 200 units off the path      | ✅ Not claimed.                                                                        |
+| Aim-guide hint                      | ✅ A ring appears around an orb when the guide's path crosses it.                      |
+
+The seal-to-claim path is covered by the fixer's unit tests; I didn't re-test it by hand.

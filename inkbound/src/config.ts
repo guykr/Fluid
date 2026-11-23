@@ -23,6 +23,14 @@ export const MAX_BOUNCES = 3; // internal cap (tests and tools); players don't c
 /** Flat score multiplier (what a one-bounce shot used to earn), so scores keep their old range. */
 export const SCORE_MULT = 1.5;
 export const SHOT_MAX_AGE = 7;
+/**
+ * Wet ink cures where it lies: a cell laid INK_CURE_TIME ago is hard. Hard
+ * ink can't be splashed (wisps bounce off it, hunters ignore it), so a ribbon
+ * hardens progressively behind its head. INK_CURE_BLEND is the visible
+ * wet-to-dry crossfade at the end of that time.
+ */
+export const INK_CURE_TIME = 0.7;
+export const INK_CURE_BLEND = 0.25;
 
 // Wisps
 export const WISP_RADIUS = 13;
@@ -197,7 +205,7 @@ export function levelSpec(level: number): LevelSpec {
 export const INTROS: Record<number, { title: string; text: string }> = {
   1: { title: 'Match to pop', text: 'Pop the wisp to clear: wall it into a small pocket, then seal it with ink of its own color' },
   2: { title: 'Pegs', text: 'Shots bounce off pegs. Pegs you seal in pay +150' },
-  3: { title: 'Power orbs', text: 'Gold diamond tokens are pickups, not wisps: seal one inside your ink to claim it' },
+  3: { title: 'Power orbs', text: 'Gold diamond tokens are pickups: hit one with your ink, or seal it inside your territory, to claim it' },
   4: { title: 'Bouncy walls', text: 'On some levels the walls are springy: ink rebounds once off them and your territory' },
   5: { title: 'Bumpers', text: 'Bumpers fling wisps away and pay +25 per hit' },
   6: { title: 'Drifters', text: 'Some pegs drift along dotted tracks. Time your shots' },

@@ -1,4 +1,5 @@
 import {
+  INK_CURE_TIME,
   ALL_POPPED_BONUS,
   ARENA_H,
   BUMPER_KICK,
@@ -33,10 +34,19 @@ import {
   type PowerKind,
 } from './config';
 import { EMPTY, Grid, SOLID, type ContactOut } from './grid';
+import { SaveStore } from './save';
 import { clamp, rand } from './math';
 import { P_GLOW, P_INK, Particles } from './particles';
 import { TRACK_HOME, TRACK_LENGTH, trackAt, trackDelta, trackNearest, wrapS, type TrackPos } from './track';
 import { POWER_COLORS as POWER_RGB } from './config';
+
+/** Keyboard turret steering (rail units and seconds). */
+export const KEY_SPEED_MIN = 180; // first moment of a hold: precise
+export const KEY_SPEED_MAX = 950; // after the ramp: a lap in about 3.5 s
+export const KEY_RAMP = 0.45; // seconds from min to max speed
+export const KEY_FINE_SPEED = 90; // with Shift held
+export const KEY_TAP_WINDOW = 0.12; // a key released sooner than this is a tap...
+export const KEY_TAP_STEP = 10; // ...which moves exactly this far
 
 export type Phase = 'title' | 'playing' | 'clearing' | 'cleared' | 'dying' | 'gameover';
 
@@ -164,6 +174,7 @@ export type GameEvent =
   | { type: 'peg' }
   | { type: 'knock' }
   | { type: 'bumper' }
+  | { type: 'pickup' }
   | { type: 'capture'; cells: number; reveal: number; pops: number; regions: number }
   | { type: 'seal-empty' }
   | { type: 'popup'; x: number; y: number; text: string; color: number; size: number }
@@ -239,7 +250,14 @@ export class Game {
   spec: LevelSpec = levelSpec(1);
   score = 0;
   lives = 3;
-  best = 0;
+  /** Best score on record (kept in the save, banked as the run goes). */
+  get best() {
+    return this.save.data.records.best;
+  }
+  /** The best score as it stood when this run began: "New best!" means beating it. */
+  private bestBeforeRun = 0;
+  /** Whether the run that just ended set a new best. */
+  newBest = false;
   stats: LevelStats = { shots: 0, captured: 0, best: 0, breaks: 0 };
   clearBonus = 0;
   phaseTime = 0;
@@ -258,7 +276,10 @@ export class Game {
     angle: -Math.PI / 2,
     recoil: 0,
     recoilV: 0,
-    move: 0,
+    move: 0, // keyboard steering: -1, 0 or 1 (see steerLauncher)
+    fine: false, // Shift held: slow, constant speed
+    keyHeld: 0, // seconds the current key has been held (drives the speed ramp)
+    keyStartS: 0, // rail position when the key went down (for exact tap steps)
     firedAt: -10,
   };
   queue: number[] = [];
@@ -290,13 +311,12 @@ export class Game {
 
   private trackTmp: TrackPos = { x: 0, y: 0, nx: 0, ny: -1 };
 
-  constructor() {
+  /** Save data: the run (at each level start), records and settings. */
+  save: SaveStore;
+
+  constructor(save: SaveStore = new SaveStore()) {
+    this.save = save;
     this.placeLauncher(WORLD_W / 2, ARENA_H);
-    try {
-      this.best = Number(localStorage.getItem('inkbound.best') || 0) || 0;
-    } catch {
-      this.best = 0;
-    }
     this.queue = [this.randomInk(), this.randomInk(), this.randomInk()];
     this.setupLevel(1, false);
     this.phase = 'title';
@@ -304,14 +324,42 @@ export class Game {
 
   // ---------------------------------------------------------------- flow
 
+  /** A new run from level 1 (drops any saved run; level 1's start saves the new one). */
   startGame() {
+    this.save.setRun(null);
+    this.bestBeforeRun = this.best;
     this.score = 0;
     this.lives = 3;
     this.level = 1;
+    this.hardCharges = 0;
     this.transition(() => {
       this.setupLevel(1, true);
       this.phase = 'playing';
     });
+  }
+
+  /**
+   * Resume the saved run: its level restarts fresh with the score, drops and
+   * hard-ink charges it had when that level began. False if there is no run.
+   */
+  continueRun(): boolean {
+    const run = this.save.data.run;
+    if (!run || this.wipe) return false;
+    this.bestBeforeRun = run.bestBefore ?? this.best;
+    this.score = run.score;
+    this.lives = run.lives;
+    this.hardCharges = run.hardCharges;
+    this.level = run.level;
+    this.transition(() => {
+      this.setupLevel(run.level, true);
+      this.phase = 'playing';
+    });
+    return true;
+  }
+
+  /** Forget the run, records and settings (the menu's "Reset progress"). */
+  resetProgress() {
+    this.save.reset();
   }
 
   nextLevel() {
@@ -477,6 +525,15 @@ export class Game {
     for (let i = 0; i < this.spec.powerups; i++) this.spawnOrb(t + 1.4 + i * 0.5);
     this.orbTimer = 12;
     if (announce) {
+      // the run is saved as it stands at each level start, so Continue
+      // replays this level fresh with the same score, drops and charges
+      this.save.setRun({
+        level,
+        score: this.score,
+        lives: Math.max(1, this.lives),
+        hardCharges: this.hardCharges,
+        bestBefore: this.bestBeforeRun,
+      });
       this.events.push({ type: 'levelstart', level, target: this.spec.target, bouncy: this.spec.wallBounces > 0 });
       const intro = INTROS[level];
       if (intro) this.events.push({ type: 'intro', cards: [intro] });
@@ -619,10 +676,28 @@ export class Game {
     return Math.abs(trackDelta(L.s, L.targetS)) > 6 || Math.abs(L.vs) > 60;
   }
 
-  /** Step the launcher a fixed distance along the rail (a tap of A/D). */
-  nudgeLauncher(dir: number) {
+  /**
+   * Keyboard steering (A/D or the arrows). While a key is held the turret is
+   * driven directly along the rail, accelerating from a precise crawl to a
+   * fast sweep; it stops dead on release. A quick tap (released within
+   * KEY_TAP_WINDOW) moves exactly KEY_TAP_STEP instead, for fine aiming.
+   * Pointer drags and double-taps keep the spring glide (moveLauncherToward).
+   */
+  steerLauncher(dir: number, fine = false) {
     const L = this.launcher;
-    L.targetS = wrapS(L.targetS + dir * 36);
+    L.fine = fine;
+    if (dir === L.move) return;
+    if (L.move !== 0) {
+      // the key came up (or the direction flipped)
+      L.s = L.keyHeld < KEY_TAP_WINDOW ? wrapS(L.keyStartS + L.move * KEY_TAP_STEP) : L.s;
+      this.syncLauncher();
+    }
+    L.move = dir;
+    L.keyHeld = 0;
+    L.keyStartS = L.s;
+    // direct control: no target to chase, no glide left over
+    L.targetS = L.s;
+    L.vs = 0;
   }
 
   /** Slide the launcher to `x` on the bottom wall. */
@@ -752,15 +827,10 @@ export class Game {
     if (this.phase === 'dying' && this.phaseTime > 1.3) {
       this.phase = 'gameover';
       this.phaseTime = 0;
-      const isBest = this.score > this.best;
-      if (isBest) {
-        this.best = this.score;
-        try {
-          localStorage.setItem('inkbound.best', String(this.best));
-        } catch {
-          /* storage unavailable */
-        }
-      }
+      this.save.recordScore(this.score);
+      const isBest = this.score > this.bestBeforeRun;
+      this.newBest = isBest;
+      this.save.setRun(null); // the run is over
       this.events.push({ type: 'gameover', best: isBest });
     }
   }
@@ -785,14 +855,23 @@ export class Game {
     const L = this.launcher;
     L.px = L.x;
     L.py = L.y;
-    if (L.move !== 0) L.targetS = wrapS(L.targetS + L.move * 420 * dt);
-    // critically damped spring toward the target, the short way round the
-    // loop, with a speed cap so long trips visibly slide along the walls
-    const k = 260;
-    const c = 2 * Math.sqrt(k);
-    L.vs += (k * trackDelta(L.s, L.targetS) - c * L.vs) * dt;
-    L.vs = clamp(L.vs, -1500, 1500);
-    L.s = wrapS(L.s + L.vs * dt);
+    if (L.move !== 0) {
+      // keyboard: direct drive with a speed ramp (slow start for precision)
+      L.keyHeld += dt;
+      const k = clamp(L.keyHeld / KEY_RAMP, 0, 1);
+      const v = L.fine ? KEY_FINE_SPEED : KEY_SPEED_MIN + (KEY_SPEED_MAX - KEY_SPEED_MIN) * k * k * (3 - 2 * k);
+      L.s = wrapS(L.s + L.move * v * dt);
+      L.targetS = L.s;
+      L.vs = 0;
+    } else {
+      // pointer moves: critically damped spring toward the target, the short
+      // way round the loop, with a speed cap so long trips visibly slide
+      const k = 260;
+      const c = 2 * Math.sqrt(k);
+      L.vs += (k * trackDelta(L.s, L.targetS) - c * L.vs) * dt;
+      L.vs = clamp(L.vs, -1500, 1500);
+      L.s = wrapS(L.s + L.vs * dt);
+    }
     this.syncLauncher();
     L.recoilV += (-900 * L.recoil - 30 * L.recoilV) * dt;
     L.recoil += L.recoilV * dt;
@@ -984,6 +1063,20 @@ export class Game {
           if (w.popAt >= 0 || this.t < w.born) continue;
           const R = w.r + SHOT_RADIUS * 0.8;
           if ((w.x - s.x) ** 2 + (w.y - s.y) ** 2 < R * R) this.knock(w, s);
+        }
+        // ink that touches a power orb collects it on the spot and flows on
+        // (the head moves 2 units a sub-step, so it can't tunnel past one)
+        for (let k = this.orbs.length - 1; k >= 0; k--) {
+          const o = this.orbs[k];
+          if (o.claimAt >= 0 || this.t < o.born) continue;
+          const R = ORB_RADIUS + SHOT_RADIUS;
+          if ((o.x - s.x) ** 2 + (o.y - s.y) ** 2 < R * R) {
+            this.orbs.splice(k, 1);
+            this.applyPower(o, s);
+            this.ripples.push({ x: s.x, y: s.y, t0: this.t, amp: 0.7 });
+            this.sparks(s.x, s.y, s.vx, s.vy, POWER_RGB[o.kind], 18);
+            this.events.push({ type: 'pickup' });
+          }
         }
       }
     }
@@ -1218,7 +1311,7 @@ export class Game {
   private breakTrail(w: Wisp) {
     const s = this.shot;
     this.shot = null;
-    const cells = this.grid.breakWet(this.t);
+    const cells = this.grid.breakWet(this.t, this.t - INK_CURE_TIME);
     const color = s ? s.color : 1;
     const c = PALETTE[color];
     for (let k = 0; k < cells.length; k += 2) {
@@ -1257,6 +1350,8 @@ export class Game {
     const popBonus = this.allPopped ? ALL_POPPED_BONUS : 0;
     this.clearBonus = lifeBonus + levelBonus + shotBonus + filled + popBonus;
     this.score += this.clearBonus;
+    // bank the score now, so a run abandoned after this still counts
+    this.save.recordScore(this.score);
     if (this.allPopped)
       this.events.push({ type: 'popup', x: WORLD_W / 2, y: ARENA_H * 0.45, text: 'All wisps popped!', color: -1, size: 1.1 });
     this.wisps.forEach((w, i) => {
@@ -1347,7 +1442,8 @@ export class Game {
 
       const nx = w.x + w.vx * wdt;
       const ny = w.y + w.vy * wdt;
-      if (grid.contact(nx, ny, w.r, n, hardInk)) {
+      // wisps bounce off territory, cured ink, and all of a hard-ink ribbon
+      if (grid.contact(nx, ny, w.r, n, hardInk, this.t - INK_CURE_TIME)) {
         const dot = w.vx * n.nx + w.vy * n.ny;
         if (dot < 0) {
           w.vx -= 2 * dot * n.nx;
@@ -1397,8 +1493,8 @@ export class Game {
         }
       }
 
-      // touching wet ink splashes the trail (hardened ink just repels)
-      if (shot && !hardInk && grid.wetNear(w.x, w.y, w.r * 0.85)) {
+      // touching still-soft wet ink splashes the trail (cured or hard ink just repels)
+      if (shot && !hardInk && grid.wetNear(w.x, w.y, w.r * 0.85, this.t - INK_CURE_TIME)) {
         this.breakTrail(w);
       }
 
@@ -1454,13 +1550,20 @@ export class Game {
 
   /** Nearest wet-ink cell centre to (x, y), sampling long trails sparsely. */
   private nearestWet(x: number, y: number): [number, number] | null {
+    // wetList is in the order the ink was laid, so the still-soft ink (the
+    // only kind a hunter can splash) is its newest tail; cured ink isn't prey
     const L = this.grid.wetList;
-    if (L.length === 0) return null;
-    const stride = Math.max(1, Math.floor(L.length / 160));
+    const wetAt = this.grid.wetAt;
+    const softAfter = this.t - INK_CURE_TIME;
+    let from = L.length;
+    while (from > 0 && wetAt[L[from - 1]] > softAfter) from--;
+    const n = L.length - from;
+    if (n === 0) return null;
+    const stride = Math.max(1, Math.floor(n / 160));
     let bx = 0;
     let by = 0;
     let bd = Infinity;
-    for (let k = 0; k < L.length; k += stride) {
+    for (let k = from; k < L.length; k += stride) {
       const i = L[k];
       const cx = ((i % GW) + 0.5) * CELL;
       const cy = (Math.floor(i / GW) + 0.5) * CELL;
@@ -1547,7 +1650,11 @@ export class Game {
     }
   }
 
-  private applyPower(o: PowerOrb) {
+  /**
+   * Fire a claimed orb's power. `shot` is the ribbon that hit it, if any:
+   * hard ink collected that way hardens the rest of that very ribbon.
+   */
+  private applyPower(o: PowerOrb, shot: Shot | null = null) {
     const c = POWER_RGB[o.kind];
     this.particles.burst(o.x, o.y, 36, 420, 0.9, 5, c, P_GLOW);
     this.ripples.push({ x: o.x, y: o.y, t0: this.t, amp: 0.9 });
@@ -1555,14 +1662,19 @@ export class Game {
     let label = '';
     if (o.kind === 'freeze') {
       this.freezeUntil = Math.max(this.freezeUntil, this.t) + FREEZE_TIME;
-      label = 'FREEZE!';
+      label = 'Freeze!';
     } else if (o.kind === 'harden') {
-      this.hardCharges = Math.min(this.hardCharges + 1, 3);
-      label = 'HARD INK +1';
+      if (shot && !shot.hard) {
+        shot.hard = true;
+        label = 'Hard ink: this ribbon!';
+      } else {
+        this.hardCharges = Math.min(this.hardCharges + 1, 3);
+        label = 'Hard ink +1';
+      }
     } else {
       this.lives = Math.min(this.lives + 1, 6);
       this.events.push({ type: 'lives' });
-      label = '+1 DROP';
+      label = '+1 drop';
     }
     this.events.push({ type: 'popup', x: o.x, y: o.y - 18, text: label, color: -1, size: 0.75 });
     this.events.push({ type: 'power', kind: o.kind });

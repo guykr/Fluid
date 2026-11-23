@@ -1363,6 +1363,82 @@ button.ghost {
   font-weight: 600;
 }
 
+/* ---------- saved run and reset ---------- */
+.runinfo {
+  margin: 8px 0 0;
+  min-height: 1em;
+  text-align: center;
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: 0.95em;
+  color: var(--soft);
+  font-variant-numeric: lining-nums;
+}
+.runinfo:empty {
+  display: none;
+}
+.panel[data-panel='title'].has-run .how,
+.panel[data-panel='title'].has-run .more {
+  display: none;
+}
+/* with the rules folded away, keep the wordmark and the Continue block
+   together in the middle of the board instead of pinned to its two ends */
+.panel[data-panel='title'].has-run {
+  justify-content: center;
+  gap: clamp(20px, calc(var(--bw) * 0.07), 36px);
+}
+#btn-new[hidden] {
+  display: none;
+}
+/* destructive, but muted: an outlined coral button, never the inked primary */
+button.danger {
+  display: block;
+  width: 100%;
+  margin: 10px 0 0;
+  padding: 12px;
+  font-family: var(--font-display);
+  font-size: var(--t-lead);
+  font-weight: 560;
+  color: var(--coral);
+  background: transparent;
+  border: 1.5px solid color-mix(in srgb, var(--coral) 45%, transparent);
+  border-radius: 12px;
+  cursor: pointer;
+  transition:
+    background 0.2s,
+    border-color 0.2s,
+    transform 0.15s var(--ease-out);
+}
+@media (hover: hover) {
+  button.danger:hover {
+    background: color-mix(in srgb, var(--coral) 10%, transparent);
+    border-color: var(--coral);
+  }
+}
+button.danger:active {
+  transform: scale(0.985);
+}
+/* the title's quiet reset link */
+button.linkish {
+  display: block;
+  margin: 12px auto 0;
+  padding: 4px 8px;
+  background: none;
+  border: 0;
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: var(--t-small);
+  color: var(--dim);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  button.linkish:hover {
+    color: var(--coral);
+  }
+}
+
 /* ---------- light theme: paper and real ink ----------
    main.ts sets data-theme on <html>. The board's own colours come from the
    WebGL composite; these tokens match its paper and its ink shades

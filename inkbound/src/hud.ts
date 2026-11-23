@@ -15,6 +15,8 @@ const ICON_HARD = svg(
 
 export interface HudActions {
   play(): void;
+  continue(): void;
+  reset(): void;
   next(): void;
   resume(): void;
   menu(): void;
@@ -33,6 +35,8 @@ export class Hud {
   private toast = $('#toast');
   private toastTimer = 0;
   private touch = window.matchMedia('(pointer: coarse)').matches;
+  /** The "Erase progress?" card is up. */
+  confirming = false;
   /** Matches the phone layout in style.css: the HUD bar is tight, so lives use the compact form. */
   private narrow = window.matchMedia('(max-width: 480px)');
 
@@ -42,7 +46,20 @@ export class Hud {
     actions: HudActions,
   ) {
     for (const el of Array.from(document.querySelectorAll<HTMLElement>('.panel'))) this.panels[el.dataset.panel!] = el;
-    $('#btn-play').addEventListener('click', actions.play);
+    // Play continues a saved run when there is one; New game always starts over
+    $('#btn-play').addEventListener('click', () => (game.save.data.run ? actions.continue() : actions.play()));
+    $('#btn-new').addEventListener('click', actions.play);
+    // Reset progress: a confirm card first
+    for (const b of Array.from(document.querySelectorAll('.btn-reset')))
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.confirming = true;
+      });
+    $('#btn-keep').addEventListener('click', () => (this.confirming = false));
+    $('#btn-erase').addEventListener('click', () => {
+      this.confirming = false;
+      actions.reset();
+    });
     $('#btn-next').addEventListener('click', actions.next);
     $('#btn-resume').addEventListener('click', actions.resume);
     $('#btn-again').addEventListener('click', actions.play);
@@ -243,11 +260,22 @@ export class Hud {
 
     let panel = '';
     if (g.wipe) panel = '';
+    else if (this.confirming && (g.phase === 'title' || g.paused)) panel = 'reset';
     else if (g.phase === 'title') panel = 'title';
     else if (g.phase === 'cleared') panel = 'cleared';
     else if (g.phase === 'gameover') panel = 'gameover';
     else if (g.paused) panel = 'paused';
-    if (panel === 'title') this.set('#title-best', g.best > 0 ? `Best ${g.best.toLocaleString()}` : '');
+    if (panel === 'title') {
+      const run = g.save.data.run;
+      const far = g.save.data.records.bestLevel;
+      this.set('#btn-play', run ? `Continue · Level ${run.level}` : 'Play');
+      this.set('#run-info', run ? `${run.score.toLocaleString()} points · ${run.lives} drop${run.lives === 1 ? '' : 's'}` : '');
+      ($('#btn-new') as HTMLButtonElement).hidden = !run;
+      // returning with a run: they know the rules, so the card becomes a compact welcome back
+      this.panels.title.classList.toggle('has-run', !!run);
+      const records = [g.best > 0 ? `Best ${g.best.toLocaleString()}` : '', far > 1 ? `furthest level ${far}` : ''];
+      this.set('#title-best', records.filter(Boolean).join(' · '));
+    }
     if (panel === 'cleared') {
       this.set('#clear-title', `Level ${g.level} sealed`);
       this.set('#clear-shots', String(g.stats.shots));
@@ -262,7 +290,7 @@ export class Hud {
     if (panel === 'gameover') {
       this.set('#over-score', g.score.toLocaleString());
       this.set('#over-level', String(g.level));
-      $('#over-best').classList.toggle('show', g.score > 0 && g.score >= g.best);
+      $('#over-best').classList.toggle('show', g.newBest);
     }
     this.show(panel);
   }

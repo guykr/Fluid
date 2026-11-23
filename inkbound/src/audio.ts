@@ -19,12 +19,9 @@ export class Sound {
   private noiseBuf!: AudioBuffer;
   muted = false;
 
-  constructor() {
-    try {
-      this.muted = localStorage.getItem('inkbound.muted') === '1';
-    } catch {
-      /* ignore */
-    }
+  /** `muted` comes from the save; main.ts persists changes. */
+  constructor(muted = false) {
+    this.muted = muted;
   }
 
   /** Must be called from a user gesture. */
@@ -62,12 +59,11 @@ export class Sound {
   }
 
   toggleMute() {
-    this.muted = !this.muted;
-    try {
-      localStorage.setItem('inkbound.muted', this.muted ? '1' : '0');
-    } catch {
-      /* ignore */
-    }
+    return this.setMuted(!this.muted);
+  }
+
+  setMuted(muted: boolean) {
+    this.muted = muted;
     if (this.ctx) this.master.gain.setTargetAtTime(this.muted ? 0 : 0.7, this.ctx.currentTime, 0.05);
     return this.muted;
   }
@@ -241,6 +237,14 @@ export class Sound {
     if (!this.ok()) return;
     [7, 5, 3, 0].forEach((s, i) => this.tone(note(s), i * 0.22, 0.9, { gain: 0.1, verb: 1, type: 'triangle', slide: 0.98 }));
     this.tone(note(-5) / 2, 0.6, 1.8, { gain: 0.18, verb: 0.6 });
+  }
+
+  /** Ink snatches a power orb in flight: a bright two-note pluck. */
+  pickup() {
+    if (!this.ok()) return;
+    this.tone(note(12), 0, 0.18, { type: 'triangle', gain: 0.12, verb: 0.5 });
+    this.tone(note(16), 0.06, 0.3, { type: 'triangle', gain: 0.1, verb: 0.7 });
+    this.noise(0, 0.04, 0.05, 9000, 4000, 2, 'highpass');
   }
 
   power(kind: string) {

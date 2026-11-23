@@ -5,26 +5,22 @@ import { DebugOverlay } from './debug';
 import { Game } from './game';
 import { Hud } from './hud';
 import { Renderer, SWAP_HALF_W } from './renderer';
+import { SaveStore } from './save';
 import { SecondaryTouches, TapGate } from './taps';
 
 // ------------------------------------------------------------------ theme
 
-const THEME_KEY = 'inkbound.theme';
+// one save for the run, records and settings (see save.ts)
+const save = new SaveStore();
 const lightQuery = window.matchMedia('(prefers-color-scheme: light)');
-function savedTheme(): Theme | null {
-  try {
-    const v = localStorage.getItem(THEME_KEY);
-    return v === 'light' || v === 'dark' ? v : null;
-  } catch {
-    return null;
-  }
-}
+const systemTheme = (): Theme => (lightQuery.matches ? 'light' : 'dark');
+const savedTheme = (): Theme | null => save.data.settings.theme;
 function applyTheme(t: Theme) {
   setPaletteTheme(t);
   document.documentElement.dataset.theme = t;
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'light' ? '#ebe6dc' : '#05060c');
 }
-applyTheme(savedTheme() ?? (lightQuery.matches ? 'light' : 'dark'));
+applyTheme(savedTheme() ?? systemTheme());
 
 const canvas = document.getElementById('c') as HTMLCanvasElement;
 let renderer: Renderer;
@@ -36,8 +32,14 @@ try {
   throw err;
 }
 
-const game = new Game();
-const sound = new Sound();
+const game = new Game(save);
+const sound = new Sound(save.data.settings.muted);
+/** Toggle sound and remember it. */
+function toggleMute() {
+  const m = sound.toggleMute();
+  save.setMuted(m);
+  return m;
+}
 
 const hud = new Hud(game, renderer, {
   play: () => {
@@ -45,6 +47,16 @@ const hud = new Hud(game, renderer, {
     sound.start();
     game.paused = false;
     game.startGame();
+  },
+  continue: () => {
+    sound.unlock();
+    sound.start();
+    game.paused = false;
+    game.continueRun();
+  },
+  reset: () => {
+    sound.click();
+    resetProgress();
   },
   next: () => {
     sound.unlock();
@@ -60,7 +72,7 @@ const hud = new Hud(game, renderer, {
     game.paused = false;
     game.toTitle();
   },
-  mute: () => sound.toggleMute(),
+  mute: () => toggleMute(),
   pause: () => togglePause(),
   theme: () => toggleTheme(),
 });
@@ -71,11 +83,19 @@ function toggleTheme() {
   const t: Theme = currentTheme() === 'light' ? 'dark' : 'light';
   applyTheme(t);
   hud.setTheme(t === 'light');
-  try {
-    localStorage.setItem(THEME_KEY, t);
-  } catch {
-    /* storage unavailable */
-  }
+  save.setTheme(t);
+}
+
+/** "Reset progress": erase the save, put the settings back to defaults, go to the title. */
+function resetProgress() {
+  game.resetProgress();
+  sound.setMuted(false);
+  hud.setMuted(false);
+  const t = systemTheme();
+  applyTheme(t);
+  hud.setTheme(t === 'light');
+  game.paused = false;
+  if (game.phase !== 'title') game.toTitle();
 }
 // follow the system setting until the player picks one
 lightQuery.addEventListener('change', (e) => {
@@ -88,6 +108,7 @@ const debug = new DebugOverlay(game, renderer);
 function togglePause() {
   if (game.phase !== 'playing') return;
   game.paused = !game.paused;
+  hud.confirming = false;
   sound.click();
 }
 
@@ -275,7 +296,8 @@ const held = new Set<string>();
 function updateMove() {
   const l = held.has('ArrowLeft') || held.has('KeyA');
   const r = held.has('ArrowRight') || held.has('KeyD');
-  game.launcher.move = (r ? 1 : 0) - (l ? 1 : 0);
+  const fine = held.has('ShiftLeft') || held.has('ShiftRight');
+  game.steerLauncher((r ? 1 : 0) - (l ? 1 : 0), fine);
 }
 
 window.addEventListener('keydown', (e) => {
@@ -283,11 +305,6 @@ window.addEventListener('keydown', (e) => {
   if (e.repeat && !e.code.startsWith('Arrow') && e.code !== 'KeyA' && e.code !== 'KeyD') return;
   held.add(e.code);
   updateMove();
-  // a single tap of A/D (or the arrows) steps the launcher a useful distance
-  if (!e.repeat && game.phase === 'playing' && !game.paused) {
-    if (e.code === 'KeyA' || e.code === 'ArrowLeft') game.nudgeLauncher(-1);
-    if (e.code === 'KeyD' || e.code === 'ArrowRight') game.nudgeLauncher(1);
-  }
   switch (e.code) {
     case 'Space':
       e.preventDefault();
@@ -295,15 +312,18 @@ window.addEventListener('keydown', (e) => {
       break;
     case 'KeyP':
     case 'Escape':
-      togglePause();
+      // Escape first backs out of the "Erase progress?" card
+      if (hud.confirming) hud.confirming = false;
+      else togglePause();
       break;
     case 'KeyT':
       toggleTheme();
       break;
     case 'KeyM':
-      hud.setMuted(sound.toggleMute());
+      hud.setMuted(toggleMute());
       break;
     case 'Enter':
+      if (hud.confirming) break; // never erase, or play, from a stray Enter
       if (game.phase === 'title') document.getElementById('btn-play')!.click();
       else if (game.phase === 'cleared') document.getElementById('btn-next')!.click();
       else if (game.phase === 'gameover') document.getElementById('btn-again')!.click();
@@ -389,6 +409,9 @@ function drainEvents() {
         sound.swap();
         break;
       case 'lives':
+        break;
+      case 'pickup':
+        sound.pickup();
         break;
       case 'power':
         sound.power(ev.kind);

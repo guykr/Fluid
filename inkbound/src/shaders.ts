@@ -210,7 +210,8 @@ void main(){
     // a flat ink wash: slight granulation, pigment pooling darker at the rim,
     // and a dark wet line at the pouring front that fades as it settles
     float gran = 0.9 + 0.2 * noise(c * 1.3) + 0.08 * (marb - 0.5);
-    col = base * 0.82 * gran * mix(1.5, 1.0, edge);
+    // dried ink settles a shade lighter than wet ink, so a fresh stroke reads darker and glossier
+    col = base * 0.6 * gran * mix(1.6, 1.0, edge);
     col += base * F.b * 0.7;
   }
   vec4 outc = vec4(col * mS, mS);
@@ -230,7 +231,17 @@ void main(){
   float band = 0.5 + 0.5 * sin(c.x * 0.35 + c.y * 0.35 - uTime * 9.0);
   wc = mix(wc, vec3(1.25, 1.0, 0.45) * (0.8 + 0.5 * band) + vec3(spw), uHard * 0.55);
   // paper: wet ink is just denser, glossy-dark ink (no white highlights, which would read as blots)
-  if (uLight > 0.5) wc = mix(base * 1.35 * (0.95 + 0.1 * shimmer), vec3(1.0, 0.8, 0.3) * (0.8 + 0.5 * band), uHard * 0.45);
+  if (uLight > 0.5) {
+    wc = mix(base * 1.35 * (0.95 + 0.1 * shimmer), vec3(1.0, 0.8, 0.3) * (0.8 + 0.5 * band), uHard * 0.45);
+    // still-wet ink is glossy: paper-white glints (less ink density) along
+    // the ribbon's crest and a travelling sheen; cured ink dries matte
+    float glint = clamp(spw * 2.2, 0.0, 1.0);
+    float sheen = smoothstep(0.62, 0.95, noise(c * 0.45 + vec2(uTime * 2.4, -uTime * 1.7)));
+    // a continuous reflection streak down the middle of the stroke (where the
+    // wet field peaks), broken up a little so it reads as liquid
+    float ridge = smoothstep(0.78, 0.97, F.g) * (0.75 + 0.25 * sheen);
+    wc *= 1.0 - 0.8 * max(max(glint, sheen * 0.5), ridge * 0.85);
+  }
   outc.rgb = mix(outc.rgb, wc, mW);
   outc.a = max(outc.a, mW);
   float wHalo = uLight > 0.5 ? smoothstep(0.25, thr, F.g) * (1.0 - mW) * 0.3 : smoothstep(0.0, thr, F.g) * (1.0 - mW) * 0.9;
