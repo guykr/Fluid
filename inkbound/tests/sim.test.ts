@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { STEP } from '../src/config';
+import { ARENA_H, STEP } from '../src/config';
 import { EMPTY } from '../src/grid';
 import { Game } from '../src/game';
 
@@ -18,7 +18,8 @@ describe('simulation', () => {
     for (let step = 0; step < 120 * 60 * 6; step++) {
       if (g.phase === 'playing' && !g.shot && step % 60 === 0) {
         g.setBounces((Math.random() * 4) | 0);
-        g.moveLauncherTo(Math.random() * 600);
+        // anywhere on the walls
+        g.moveLauncherToward(Math.random() * 600, Math.random() * ARENA_H);
         g.aimAt(Math.random() * 600, Math.random() * 700);
         if (g.fire()) shots++;
       }
@@ -64,7 +65,7 @@ describe('shots', () => {
     w.vx = w.vy = 0;
     w.speed = 0;
     w.born = 0;
-    g.launcher.x = g.launcher.px = g.launcher.targetX = 300;
+    g.placeLauncher(300, ARENA_H);
     g.setBounces(bounces);
     g.aimAt(aimX, aimY);
     expect(g.fire()).toBe(true);

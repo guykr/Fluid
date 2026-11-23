@@ -13,11 +13,13 @@ function setup(level: number, wispX = 500, wispY = 450) {
   g.setupLevel(level, false);
   g.phase = 'playing' as Game['phase'];
   g.pegs = [];
+  g.spinners = [];
+  g.wells = [];
   g.orbs = [];
   g.wisps.length = 1;
   const w = g.wisps[0];
   Object.assign(w, { x: wispX, y: wispY, px: wispX, py: wispY, vx: 0, vy: 0, speed: 0.001, born: 0, kind: 'normal' });
-  g.launcher.x = g.launcher.px = g.launcher.targetX = 300;
+  g.placeLauncher(300, ARENA_H);
   return { g, w };
 }
 
@@ -29,11 +31,25 @@ function fireUp(g: Game, x = 300) {
 
 describe('level progression', () => {
   it('phases in one mechanic per level', () => {
-    expect(levelSpec(1)).toMatchObject({ hunters: 0, eaters: 0, drifters: 0, powerups: 0 });
-    expect(levelSpec(2).powerups).toBeGreaterThan(0);
-    expect(levelSpec(3).hunters).toBeGreaterThan(0);
-    expect(levelSpec(4).drifters).toBeGreaterThan(0);
-    expect(levelSpec(5).eaters).toBeGreaterThan(0);
+    expect(levelSpec(1)).toMatchObject({
+      wisps: 1,
+      pegs: 0,
+      hunters: 0,
+      eaters: 0,
+      drifters: 0,
+      powerups: 0,
+      bumpers: 0,
+      spinners: 0,
+      wells: 0,
+    });
+    expect(levelSpec(2).pegs).toBeGreaterThan(0);
+    expect(levelSpec(3).powerups).toBeGreaterThan(0);
+    expect(levelSpec(4).bumpers).toBeGreaterThan(0);
+    expect(levelSpec(5).drifters).toBeGreaterThan(0);
+    expect(levelSpec(6).hunters).toBeGreaterThan(0);
+    expect(levelSpec(7).spinners).toBeGreaterThan(0);
+    expect(levelSpec(8).eaters).toBeGreaterThan(0);
+    expect(levelSpec(9).wells).toBeGreaterThan(0);
     for (let l = 1; l < 30; l++) {
       const s = levelSpec(l);
       expect(s.hunters + s.eaters).toBeLessThanOrEqual(s.wisps);
@@ -41,10 +57,24 @@ describe('level progression', () => {
     }
   });
 
+  it('keeps the early levels gentle', () => {
+    // no hostile wisp kinds before level 5, and only a little more pressure per level
+    for (const l of [1, 2, 3, 4, 5]) expect(levelSpec(l)).toMatchObject({ hunters: 0, eaters: 0 });
+    // pressure never jumps: at most one extra wisp per level, and gentle speed / target steps
+    for (let l = 1; l < 20; l++) {
+      const a = levelSpec(l);
+      const b = levelSpec(l + 1);
+      expect(b.wisps - a.wisps).toBeLessThanOrEqual(1);
+      expect(b.wispSpeed - a.wispSpeed).toBeLessThanOrEqual(10);
+      expect(b.target - a.target).toBeLessThanOrEqual(0.015);
+    }
+    expect(levelSpec(3).wisps).toBe(2);
+  });
+
   it('creates the special wisps and drifting pegs it asks for', () => {
     const g = new Game();
-    g.setupLevel(7, false);
-    const spec = levelSpec(7);
+    g.setupLevel(9, false);
+    const spec = levelSpec(9);
     expect(g.wisps.filter((w) => w.kind === 'hunter').length).toBe(spec.hunters);
     expect(g.wisps.filter((w) => w.kind === 'eater').length).toBe(spec.eaters);
     expect(g.pegs.filter((p) => p.orbitR > 0).length).toBeGreaterThan(0);
@@ -108,13 +138,135 @@ describe('hardened ink', () => {
     expect(g.grid.fraction()).toBeGreaterThan(0.2);
     expect(Number.isFinite(w.x)).toBe(true);
   });
+});
 
-  it('a normal shot into the same wisp splashes', () => {
-    const { g } = setup(2, 300, 500);
+describe('knockback', () => {
+  it('a shot that strikes a wisp shoves it aside instead of splashing', () => {
+    const { g, w } = setup(2, 302, 500); // a hair right of the firing line
     const lives = g.lives;
     fireUp(g);
-    run(g, 2);
+    let knocked = false;
+    for (let i = 0; i < 120 * 2; i++) {
+      g.step(STEP);
+      if (g.events.some((e) => e.type === 'knock')) knocked = true;
+      if (g.events.some((e) => e.type === 'break')) break;
+      g.events.length = 0;
+    }
+    expect(knocked).toBe(true);
+    expect(g.lives).toBe(lives);
+    expect(w.x).toBeGreaterThan(320); // pushed to the right, away from the ribbon
+    expect(g.grid.fraction()).toBeGreaterThan(0.2); // and the shot still sealed
+  });
+
+  it('wet ink touched by a wisp still splashes', () => {
+    const { g, w } = setup(2, 360, 500);
+    const lives = g.lives;
+    fireUp(g);
+    run(g, 0.4); // ribbon laid along x = 300
+    Object.assign(w, { x: 330, y: 500, vx: -200, vy: 0, speed: 200 });
+    run(g, 0.5);
     expect(g.lives).toBe(lives - 1);
+  });
+});
+
+describe('obstacles', () => {
+  it('a bumper flings a wisp that touches it', () => {
+    const { g, w } = setup(3, 300, 400);
+    g.pegs = [
+      {
+        x: 300,
+        y: 360,
+        px: 300,
+        py: 360,
+        ox: 300,
+        oy: 360,
+        r: 17,
+        orbitR: 0,
+        orbitW: 0,
+        phase: 0,
+        flash: 0,
+        wob: 0,
+        wobV: 0,
+        born: 0,
+        absorbedAt: -1,
+        popped: false,
+        bumper: true,
+      },
+    ];
+    Object.assign(w, { vx: 0, vy: -120, speed: 120 });
+    run(g, 0.4);
+    expect(w.kick).toBeGreaterThan(0);
+    expect(w.y).toBeGreaterThan(430); // thrown back down, well past its start
+  });
+
+  it('a shot that hits a bumper pays out', () => {
+    const { g } = setup(3, 550, 100);
+    g.pegs = [
+      {
+        x: 300,
+        y: 500,
+        px: 300,
+        py: 500,
+        ox: 300,
+        oy: 500,
+        r: 17,
+        orbitR: 0,
+        orbitW: 0,
+        phase: 0,
+        flash: 0,
+        wob: 0,
+        wobV: 0,
+        born: 0,
+        absorbedAt: -1,
+        popped: false,
+        bumper: true,
+      },
+    ];
+    const score = g.score;
+    fireUp(g);
+    run(g, 0.5);
+    expect(g.score).toBeGreaterThanOrEqual(score + 25);
+  });
+
+  it('a spinner deflects the shot, and the aim guide shows it', () => {
+    const { g } = setup(6, 550, 100);
+    g.spinners = [{ x: 300, y: 500, len: 50, angle: Math.PI / 4, pa: Math.PI / 4, w: 0, flash: 0, born: 0, absorbedAt: -1, popped: false }];
+    g.setBounces(0);
+    g.aimAt(300, 0);
+    const pts: number[] = [];
+    const marks: number[] = [];
+    g.predict(pts, marks);
+    // the guide's last point is well off the straight line x = 300
+    expect(Math.abs(pts[pts.length - 3] - 300)).toBeGreaterThan(40);
+    g.fire();
+    run(g, 0.4);
+    expect(g.shot === null || Math.abs(g.shot.vx) > 0.5).toBe(true);
+  });
+
+  it('a gravity well bends a passing shot', () => {
+    const { g } = setup(8, 550, 100);
+    g.wells = [{ x: 380, y: 450, flash: 0, seed: 0, born: 0, absorbedAt: -1, popped: false }];
+    g.setBounces(0);
+    g.aimAt(300, 0);
+    const pts: number[] = [];
+    g.predict(pts, []);
+    // straight up from x = 300 would stay at 300; the well pulls it right
+    const xs = pts.filter((_, i) => i % 3 === 0);
+    expect(Math.max(...xs)).toBeGreaterThan(315);
+  });
+
+  it('spinners and wells sealed into territory pop for points', () => {
+    const { g } = setup(8, 500, 450);
+    g.spinners = [{ x: 150, y: 400, len: 40, angle: 0, pa: 0, w: 1, flash: 0, born: 0, absorbedAt: -1, popped: false }];
+    g.wells = [{ x: 150, y: 650, flash: 0, seed: 0, born: 0, absorbedAt: -1, popped: false }];
+    g.aimAt(300, 0);
+    g.setBounces(0);
+    // keep the shot clear of both: straight up from x = 300 seals the left half
+    fireUp(g);
+    run(g, 3);
+    expect(g.spinners[0].absorbedAt).toBeGreaterThanOrEqual(0);
+    expect(g.wells[0].absorbedAt).toBeGreaterThanOrEqual(0);
+    expect(g.spinners[0].popped && g.wells[0].popped).toBe(true);
   });
 });
 
@@ -172,6 +324,7 @@ describe('drifting pegs', () => {
         born: 0,
         absorbedAt: -1,
         popped: false,
+        bumper: false,
       },
     ];
     const p = g.pegs[0];
@@ -185,9 +338,9 @@ describe('drifting pegs', () => {
 });
 
 describe('late-level simulation', () => {
-  it('random play at level 6 keeps every invariant', () => {
+  it('random play at level 9 (every mechanic) keeps every invariant', () => {
     const g = new Game();
-    g.setupLevel(6, false);
+    g.setupLevel(9, false);
     g.phase = 'playing' as Game['phase'];
     let embedded = 0;
     let samples = 0;
@@ -200,7 +353,7 @@ describe('late-level simulation', () => {
       }
       if (g.phase === 'gameover' && !g.wipe) {
         g.lives = 3;
-        g.setupLevel(6, false);
+        g.setupLevel(9, false);
         g.phase = 'playing' as Game['phase'];
       }
       g.step(STEP);

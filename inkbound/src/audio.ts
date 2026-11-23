@@ -168,6 +168,23 @@ export class Sound {
     this.tone(f * 2.76, 0, 0.12, { gain: 0.04, verb: 0.5 });
   }
 
+  /** The shot's head shoves a wisp: a soft, rubbery thock. */
+  knock() {
+    if (!this.ok()) return;
+    this.tone(210, 0, 0.22, { gain: 0.2, slide: 0.45, verb: 0.25 });
+    this.tone(note(9), 0, 0.3, { gain: 0.05, type: 'triangle', verb: 0.6 });
+    this.noise(0, 0.08, 0.1, 1800, 500, 1.2);
+  }
+
+  private lastBumper = 0;
+  /** Springy two-note boing. */
+  bumper() {
+    if (!this.ok() || this.ctx!.currentTime - this.lastBumper < 0.06) return;
+    this.lastBumper = this.ctx!.currentTime;
+    this.tone(330, 0, 0.3, { gain: 0.1, type: 'triangle', slide: 1.9, verb: 0.5 });
+    this.tone(note(12), 0.03, 0.4, { gain: 0.07, verb: 0.8 });
+  }
+
   capture(cells: number, reveal: number, link: boolean) {
     if (!this.ok()) return;
     const size = Math.min(1, Math.sqrt(cells) / 110);

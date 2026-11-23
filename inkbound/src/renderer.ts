@@ -4,12 +4,14 @@ import {
   CELL,
   GH,
   GW,
-  LAUNCHER_Y,
   MAX_BOUNCES,
   PALETTE,
   POWER_COLORS,
   SHOT_RADIUS,
+  SPINNER_THICK,
   STEP,
+  WELL_CORE,
+  WELL_RANGE,
   WORLD_H,
   WORLD_W,
 } from './config';
@@ -23,13 +25,24 @@ const K_BALL = 1;
 const K_WISP = 2;
 const K_DROP = 3;
 const K_RING = 4;
-const K_BARREL = 5;
 const K_DOT = 6;
+const K_TURRET = 7;
+const K_GUN = 8;
+const K_BAR = 9;
+const K_WELL = 10;
+
+// launcher geometry (world units)
+const GUN_W = 10.5; // barrel half width
+const GUN_L = 2.7; // barrel half length, in barrel widths
+const TURRET_R = 27;
 
 const FLOATS = 16;
 const PEG_GLOW = [0.5, 0.6, 1.0];
 const PIP_GLOW = [0.6, 0.7, 1.0];
 const GOLD = [1.0, 0.82, 0.35];
+const BUMPER = [1.0, 0.7, 0.22];
+const SPINNER_CORE = [0.45, 0.95, 1.0];
+const WELL_COLOR = [0.85, 0.35, 1.0];
 const ICE = [0.7, 0.9, 1.0];
 // core colour and halo colour for each wisp kind
 const WISP_CORE: Record<WispKind, number[]> = { normal: [0.35, 0.55, 1.0], hunter: [1.0, 0.3, 0.32], eater: [0.45, 1.0, 0.35] };
@@ -106,6 +119,8 @@ export class Renderer {
   private aimMarks: number[] = [];
   private rippleData = new Float32Array(32);
   private wispData = new Float32Array(30);
+  private charge = 0; // launcher channel fill, 0..1
+  private lastT = 0;
 
   constructor(readonly canvas: HTMLCanvasElement) {
     const gl = canvas.getContext('webgl2', {
@@ -544,9 +559,70 @@ export class Renderer {
           this.push(p.ox + Math.cos(a) * p.orbitR, p.oy + Math.sin(a) * p.orbitR * 0.6, 1.8, K_DOT, 0.8, 0.65, 1.1, 0.45 * b, 1, 0, 0, 1);
         }
       }
+      if (p.bumper) {
+        // studded gold bumper; the halo ring jumps out when struck
+        this.glow(x, y, s * 3.2, BUMPER, 0.25 + p.flash * 0.8 + warn * 0.5);
+        const ringR = s * (1.28 + p.flash * 0.45);
+        this.push(x, y, ringR, K_RING, BUMPER[0] * 1.4, BUMPER[1] * 1.4, BUMPER[2] * 1.4, (0.35 + p.flash * 0.6) * b, 1, 0, 0, 1, 0.1);
+        for (let k = 0; k < 8; k++) {
+          const a = (k / 8) * Math.PI * 2 + t * 0.6;
+          this.push(x + Math.cos(a) * s * 1.06, y + Math.sin(a) * s * 1.06, 1.9, K_DOT, 1.4, 1.1, 0.6, 0.9 * b, 1, 0, 0, 1);
+        }
+        this.push(x, y, s, K_BALL, 0.9, 0.58, 0.18, 1, 1, 0, 0, 0, p.flash * 0.8 + warn);
+        continue;
+      }
       this.glow(x, y, s * 2.6, PEG_GLOW, 0.12 + p.flash * 0.6 + warn * 0.5);
       if (drift) this.push(x, y, s, K_BALL, 0.68, 0.52, 0.95, 1, 1, 0, 0, 0, p.flash + warn);
       else this.push(x, y, s, K_BALL, 0.55, 0.6, 0.85, 1, 1, 0, 0, 0, p.flash + warn);
+    }
+
+    // ---- gravity wells
+    for (const w of game.wells) {
+      if (w.popped) continue;
+      const b = clamp((t - w.born) / 0.6, 0, 1);
+      if (b <= 0) continue;
+      let k = 0;
+      if (w.absorbedAt >= 0) k = clamp(1 - (w.absorbedAt - t) / 0.4, 0, 1);
+      const size = 52 * (1 - Math.pow(1 - b, 3)) * (1 + k * 0.3);
+      // faint dotted horizon of its pull
+      for (let i = 0; i < 40; i++) {
+        const a = (i / 40) * Math.PI * 2 - t * 0.25 + w.seed;
+        this.push(
+          w.x + Math.cos(a) * WELL_RANGE * 0.62,
+          w.y + Math.sin(a) * WELL_RANGE * 0.62,
+          1.4,
+          K_DOT,
+          0.75,
+          0.4,
+          1.0,
+          0.28 * b,
+          1,
+          0,
+          0,
+          1,
+        );
+      }
+      this.glow(w.x, w.y, size * 2.2, WELL_COLOR, 0.3 + w.flash * 0.5 + k * 0.4);
+      this.push(w.x, w.y, size, K_WELL, WELL_COLOR[0], WELL_COLOR[1], WELL_COLOR[2], 1, 1, 0, 0, 0, w.flash + k, WELL_CORE / size);
+    }
+
+    // ---- spinners
+    for (const sp of game.spinners) {
+      if (sp.popped) continue;
+      const b = clamp((t - sp.born) / 0.5, 0, 1);
+      if (b <= 0) continue;
+      const pop = b < 1 ? 1 - Math.pow(1 - b, 3) * Math.cos(b * 9) : 1;
+      let k = 0;
+      if (sp.absorbedAt >= 0) k = clamp(1 - (sp.absorbedAt - t) / 0.4, 0, 1);
+      const a = sp.pa + (sp.angle - sp.pa) * alpha;
+      const ux = Math.cos(a);
+      const uy = Math.sin(a);
+      const len = sp.len * pop;
+      this.glow(sp.x + ux * len, sp.y + uy * len, 26, SPINNER_CORE, 0.25 + sp.flash * 0.5);
+      this.glow(sp.x - ux * len, sp.y - uy * len, 26, SPINNER_CORE, 0.25 + sp.flash * 0.5);
+      this.glow(sp.x, sp.y, len * 1.6, SPINNER_CORE, 0.08 + sp.flash * 0.3 + k * 0.4);
+      const th = SPINNER_THICK * (1 + k * 0.3);
+      this.push(sp.x, sp.y, th, K_BAR, SPINNER_CORE[0], SPINNER_CORE[1], SPINNER_CORE[2], 1, ux, uy, len / th, 0, sp.flash + k);
     }
 
     // ---- power orbs
@@ -660,32 +736,56 @@ export class Renderer {
       this.push(x, y, SHOT_RADIUS, K_DROP, c[0], c[1], c[2], 1, sh.vx, sh.vy, 0.9);
     }
 
-    // ---- launcher
+    // ---- launcher: turret dome, twin-rail barrel, glass hub, loaded round
     const lx = L.px + (L.x - L.px) * alpha;
-    const ly = LAUNCHER_Y;
+    const ly = L.py + (L.y - L.py) * alpha;
+    // the turret's local "down" points out through the wall it sits on
+    const tx = -L.ny;
+    const ty = L.nx;
     const dx = Math.cos(L.angle);
     const dy = Math.sin(L.angle);
-    const rec = L.recoil * 0.04;
-    const ready = game.canFire() && game.phase === 'playing';
-    const barrelLen = 16;
-    const bx = lx + dx * (barrelLen + rec);
-    const by = ly + dy * (barrelLen + rec);
-    this.glow(lx, ly, 70, cur, ready ? 0.3 : 0.12);
-    this.push(bx, by, 7.5, K_BARREL, 0.32, 0.35, 0.5, 1, dx, dy, 2.2);
-    this.push(lx, ly + 2, 21, K_BALL, 0.24, 0.26, 0.4, 1);
-    const orbPulse = ready ? 1 + Math.sin(t * 5) * 0.06 : 0.85;
-    this.push(lx, ly, 10 * orbPulse, K_BALL, cur[0], cur[1], cur[2], 1, 1, 0, 0, 0, ready ? 0.15 : 0);
-    this.glow(lx, ly, 26, cur, ready ? 0.7 : 0.3);
-    if (ready) {
-      const muzzleX = lx + dx * (barrelLen * 2.2 + 8 + rec);
-      const muzzleY = ly + dy * (barrelLen * 2.2 + 8 + rec);
-      this.push(muzzleX, muzzleY, SHOT_RADIUS, K_DROP, cur[0], cur[1], cur[2], 1, dx, dy, 0.25);
-      if (game.hardCharges > 0) {
+    const rec = clamp(L.recoil * 0.6, -9, 4);
+    const ready = game.canFire();
+    const dtR = clamp(t - this.lastT, 0, 0.1);
+    this.lastT = t;
+    this.charge = ready ? Math.min(1, this.charge + dtR * 3.2) : 0;
+    const charge = this.charge;
+    const hard = game.hardCharges > 0 && game.phase === 'playing';
+    const ink = hard ? GOLD : cur;
+    const fired = t - L.firedAt;
+
+    this.glow(lx + L.nx * 6, ly + L.ny * 6, 80, cur, 0.05 + 0.08 * charge);
+    this.push(lx, ly, TURRET_R, K_TURRET, cur[0], cur[1], cur[2], 1, tx, ty, 0, 0, charge);
+    const half = GUN_W * GUN_L; // barrel half length in world units
+    const reach = half * 0.78 + rec; // barrel centre, from the pivot
+    const bx = lx + dx * reach;
+    const by = ly + dy * reach;
+    this.push(bx, by, GUN_W, K_GUN, cur[0], cur[1], cur[2], 1, dx, dy, GUN_L - 1, 0, charge, ready ? 1 : 0, hard ? 1 : 0);
+    // glass hub at the pivot, showing the loaded ink
+    const hubPulse = ready ? 1 + Math.sin(t * 5) * 0.05 : 0.9;
+    this.push(lx, ly, 11, K_BALL, 0.17, 0.19, 0.3, 1);
+    this.push(lx, ly, 6 * hubPulse, K_BALL, cur[0] * 0.8, cur[1] * 0.8, cur[2] * 0.8, 1, 1, 0, 0, 0, 0.05 + 0.1 * charge);
+    this.glow(lx, ly, 24, cur, 0.12 + 0.18 * charge);
+    // the next round sits between the prongs once charged
+    const tipD = reach + half * 0.92;
+    if (ready && charge > 0.35) {
+      const k = clamp((charge - 0.35) / 0.4, 0, 1);
+      const rx = lx + dx * (reach + half * 0.58);
+      const ry = ly + dy * (reach + half * 0.58);
+      this.push(rx, ry, 4.8 * k, K_DROP, ink[0] * 0.62, ink[1] * 0.62, ink[2] * 0.62, 1, dx, dy, 0.35);
+      this.glow(rx, ry, 20, ink, 0.14 * k);
+      if (hard) {
         const pulse = 1 + 0.12 * Math.sin(t * 6);
-        this.push(muzzleX, muzzleY, SHOT_RADIUS * 2 * pulse, K_RING, 1.3, 1.05, 0.5, 0.9, 1, 0, 0, 1, 0.16);
-        this.glow(muzzleX, muzzleY, 40, GOLD, 0.45);
+        this.push(rx, ry, 10 * pulse * k, K_RING, 1.3, 1.05, 0.5, 0.85, 1, 0, 0, 1, 0.16);
       }
-      this.glow(muzzleX, muzzleY, 30, cur, 0.6);
+    }
+    // muzzle flash
+    if (fired >= 0 && fired < 0.18) {
+      const f = 1 - fired / 0.18;
+      const mx = lx + dx * tipD;
+      const my = ly + dy * tipD;
+      this.glow(mx, my, 50 + 40 * (1 - f), cur, 0.9 * f);
+      this.push(mx, my, 8 + 26 * (1 - f), K_RING, cur[0] * 1.5, cur[1] * 1.5, cur[2] * 1.5, f, 1, 0, 0, 1, 0.12);
     }
 
     // ---- bay: bounce selector (left) and colour queue (right)

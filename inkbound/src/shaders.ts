@@ -241,7 +241,8 @@ void main(){
   float st = iC.z;
   vec2 scl;
   float pad = 1.0;
-  if (kind == 3 || kind == 5) { scl = vec2(1.0 + st, 1.0); pad = 1.25; }
+  if (kind == 3 || kind == 8 || kind == 9) { scl = vec2(1.0 + st, 1.0); pad = kind == 8 ? 1.12 : 1.25; }
+  else if (kind == 7) { scl = vec2(1.0); pad = 1.5; }
   else if (kind == 1 || kind == 2) { float s = 1.0 + st; scl = vec2(s, 1.0 / s); pad = kind == 1 ? 1.35 : 1.0; }
   else { scl = vec2(1.0); }
   vec2 local = aCorner * pad;
@@ -317,27 +318,140 @@ void main(){
     float alpha = core;
     o = vec4(col * vColor.a, alpha * vColor.a);
     return;
-  } else if (vKind == 3 || vKind == 5) {
-    // capsule: ink droplet (3) or launcher barrel (5)
-    vec2 q = vLocal * vec2(1.0 + vStretch, 1.0) / 1.0;
+  } else if (vKind == 3) {
+    // capsule ink droplet
+    vec2 q = vLocal * vec2(1.0 + vStretch, 1.0);
     float s = vStretch;
     vec2 pa = vec2(clamp(q.x, -s, s), 0.0);
     float sd = length(q - pa) - 1.0;
     float aa = fwidth(sd) * 1.2;
     float m = 1.0 - smoothstep(-aa, aa, sd);
+    vec2 hl = q - vec2(-0.25, -0.35);
+    float spec = exp(-dot(hl, hl) * 6.0);
+    vec3 c = rgb * 1.7 + vec3(spec) * 1.2;
+    float glow = exp(-max(sd, 0.0) * 2.5) * (1.0 - m) * 0.6;
+    o = vec4(c * m + rgb * glow, m);
+    return;
+  } else if (vKind == 7) {
+    // launcher turret: a domed housing on a mounting plate, set into the wall.
+    // rgb = loaded ink, vParam.x = charge (0..1)
+    vec2 q = vLocal;
+    vec2 dc = q - vec2(0.0, 0.1);
+    float dome = max(length(dc) - 0.92, q.y - 0.1);
+    vec2 pb = abs(q - vec2(0.0, 0.27)) - vec2(1.12, 0.16);
+    float plate = length(max(pb, 0.0)) + min(max(pb.x, pb.y), 0.0) - 0.1;
+    float sd = min(dome, plate);
+    float aa = fwidth(sd) * 1.2;
+    float m = 1.0 - smoothstep(-aa, aa, sd);
+    float rd = length(dc);
+    float z = sqrt(max(0.0, 0.92 * 0.92 - rd * rd));
+    vec3 n = dome < plate ? normalize(vec3(dc, z * 1.1)) : normalize(vec3(0.0, -0.35, 1.0));
+    float dif = max(dot(n, L), 0.0);
+    float spe = pow(max(dot(reflect(-L, n), vec3(0.0, 0.0, 1.0)), 0.0), 34.0);
+    vec3 metal = vec3(0.15, 0.17, 0.27);
+    vec3 c = metal * (0.45 + 0.85 * dif) + vec3(spe) * 0.55;
+    // brushed bands across the dome
+    c *= 0.93 + 0.07 * sin(rd * 60.0);
+    float charge = vParam.x;
+    // glowing seam ring on the dome
+    float seam = smoothstep(0.035, 0.0, abs(rd - 0.66)) * step(dome, plate) * step(q.y, 0.06);
+    c = mix(c, rgb * (0.45 + 0.6 * charge), seam);
+    // vent slits on the plate
+    float vx = abs(fract((q.x + 1.2) * 2.6) - 0.5);
+    float vents = smoothstep(0.14, 0.08, vx) * smoothstep(0.06, 0.0, abs(q.y - 0.29)) * step(0.3, abs(q.x)) * step(abs(q.x), 1.0);
+    c = mix(c, rgb * (0.25 + 0.45 * charge), vents * 0.9);
+    // rim light in the ink colour, and a dark line where dome meets plate
+    float edge = smoothstep(aa * 3.0 + 0.05, 0.0, abs(sd)) * m;
+    c += rgb * edge * (0.1 + 0.18 * charge);
+    c *= 1.0 - 0.6 * smoothstep(0.03, 0.0, abs(q.y - 0.1)) * step(abs(q.x), 0.9);
+    // soft shadow under the housing
+    float sh = (1.0 - smoothstep(0.0, 0.35, sd)) * (1.0 - m) * 0.5;
+    o = vec4(c * m, m + sh * (1.0 - m));
+    return;
+  } else if (vKind == 8) {
+    // launcher barrel: tapered, with a glowing ink channel and twin prongs at
+    // the muzzle. rgb = ink, vParam = (charge, ready pulse, hard ink)
+    float Lx = 1.0 + vStretch;
+    vec2 q = vLocal * vec2(Lx, 1.0);
+    float u = clamp((q.x + Lx) / (2.0 * Lx), 0.0, 1.0);
+    float hw = mix(0.95, 0.74, smoothstep(0.0, 1.0, u));
+    vec2 bq = abs(q) - vec2(Lx - 0.3, hw - 0.3);
+    float body = length(max(bq, 0.0)) + min(max(bq.x, bq.y), 0.0) - 0.3;
+    // collar
+    float xc = mix(-Lx, Lx, 0.5);
+    vec2 cq = abs(q - vec2(xc, 0.0)) - vec2(0.16, hw + 0.1);
+    float collar = length(max(cq, 0.0)) + min(max(cq.x, cq.y), 0.0) - 0.06;
+    body = min(body, collar);
+    // the slot between the prongs, open to the muzzle
+    float xs = mix(-Lx, Lx, 0.6);
+    float slot = max(abs(q.y) - 0.36, xs - q.x);
+    slot = min(slot, length(q - vec2(xs, 0.0)) - 0.36);
+    float sd = max(body, -slot);
+    float aa = fwidth(sd) * 1.2;
+    float m = 1.0 - smoothstep(-aa, aa, sd);
+    float yy = clamp(q.y / (hw + 0.1), -1.0, 1.0);
+    vec3 gold = vec3(1.25, 0.98, 0.45);
+    vec3 ink = mix(rgb, gold, vParam.z * 0.7);
+    vec3 metal = mix(vec3(0.3, 0.32, 0.46), vec3(0.42, 0.36, 0.26), vParam.z * 0.6);
+    float shade = 0.32 + 0.75 * sqrt(max(0.0, 1.0 - yy * yy));
+    vec3 c = metal * shade;
+    c += vec3(0.85, 0.9, 1.0) * exp(-pow((yy + 0.42) / 0.13, 2.0)) * 0.45; // specular stripe
+    c *= 1.0 - 0.5 * smoothstep(0.045, 0.0, abs(q.x - mix(-Lx, Lx, 0.2)));
+    c *= 1.0 - 0.5 * smoothstep(0.045, 0.0, abs(q.x - mix(-Lx, Lx, 0.36)));
+    c += metal * 0.6 * smoothstep(0.17, 0.0, abs(q.x - xc)); // collar shine
+    // energy channel, filling from breech to muzzle as the gun charges
+    float ch = smoothstep(0.24, 0.16, abs(q.y)) * step(u, 0.6) * step(0.07, u);
+    float lit = smoothstep(vParam.x * 0.62 + 0.03, vParam.x * 0.62 - 0.03, u);
+    float flow = 0.65 + 0.35 * sin(u * 34.0 - uTime * 13.0);
+    vec3 chc = mix(vec3(0.03, 0.035, 0.06), ink * (0.75 + 0.45 * flow * vParam.y), lit);
+    c = mix(c, chc, ch);
+    // inner faces of the prongs catch the loaded ink
+    float inner = smoothstep(0.16, 0.0, abs(abs(q.y) - 0.36)) * step(xs, q.x);
+    c += ink * inner * (0.2 + 0.35 * vParam.x);
+    // glowing prong tips
+    c += ink * smoothstep(0.35, 0.0, Lx - q.x) * (0.15 + 0.35 * vParam.x) * m;
+    // rim light
+    c += ink * smoothstep(aa * 3.0 + 0.06, 0.0, abs(sd)) * 0.16 * m;
+    o = vec4(c * m, m);
+    return;
+  } else if (vKind == 9) {
+    // spinner bar: a glossy capsule with a glowing core and end nodes
+    float Lx = 1.0 + vStretch;
+    vec2 q = vLocal * vec2(Lx, 1.0);
+    vec2 pa = vec2(clamp(q.x, -vStretch, vStretch), 0.0);
+    float sd = length(q - pa) - 1.0;
+    float aa = fwidth(sd) * 1.2;
+    float m = 1.0 - smoothstep(-aa, aa, sd);
     float yy = clamp(q.y, -1.0, 1.0);
-    if (vKind == 3) {
-      vec2 hl = q - vec2(-0.25, -0.35);
-      float spec = exp(-dot(hl, hl) * 6.0);
-      vec3 c = rgb * 1.7 + vec3(spec) * 1.2;
-      float glow = exp(-max(sd, 0.0) * 2.5) * (1.0 - m) * 0.6;
-      o = vec4(c * m + rgb * glow, m);
-    } else {
-      float shade = 0.55 + 0.45 * (1.0 - yy * yy) - 0.25 * max(yy, 0.0);
-      float stripe = smoothstep(0.25, 0.0, abs(yy + 0.45)) * 0.5;
-      vec3 c = rgb * shade + vec3(stripe);
-      o = vec4(c * m, m);
-    }
+    vec3 c = vec3(0.2, 0.2, 0.32) * (0.35 + 0.75 * sqrt(max(0.0, 1.0 - yy * yy)));
+    c += vec3(0.9, 0.9, 1.0) * exp(-pow((yy + 0.45) / 0.18, 2.0)) * 0.5;
+    float core = smoothstep(0.3, 0.1, abs(q.y)) * step(abs(q.x), vStretch);
+    float pulse = 0.75 + 0.25 * sin(q.x * 3.0 - uTime * 6.0);
+    c = mix(c, rgb * (1.1 + 0.4 * pulse), core * 0.85);
+    float nodes = 1.0 - smoothstep(0.42, 0.55, length(vec2(abs(q.x) - vStretch, q.y)));
+    c = mix(c, rgb * 1.7 + 0.2, nodes);
+    float hub = smoothstep(0.1, 0.0, abs(length(q) - 0.62));
+    c = mix(c, vec3(0.85, 0.85, 1.0), hub * 0.7);
+    c += vec3(0.9, 0.85, 1.0) * vParam.x * 1.2;
+    float sh = (1.0 - smoothstep(0.0, 0.45, length(q + vec2(0.0, -0.25) - pa) - 1.0)) * (1.0 - m) * 0.4;
+    o = vec4(c * m, m + sh * (1.0 - m));
+    return;
+  } else if (vKind == 10) {
+    // gravity well: a black core ringed by a spiralling accretion disc.
+    // vParam = (flash, core radius as a fraction of size)
+    float rc = vParam.y;
+    float ang = atan(vLocal.y, vLocal.x);
+    float aa = fwidth(d) * 1.2;
+    float coreM = 1.0 - smoothstep(rc - aa, rc + aa, d);
+    float arms = sin(ang * 3.0 + log(max(d, 0.02)) * 9.0 - uTime * 2.6) * 0.5 + 0.5;
+    arms = pow(arms, 3.0);
+    float disc = smoothstep(1.0, 0.35, d) * smoothstep(rc * 0.9, rc * 1.6, d);
+    float hot = exp(-pow((d - rc * 1.25) / (rc * 0.45), 2.0));
+    vec3 c = rgb * disc * (0.12 + 0.75 * arms) + mix(rgb, vec3(1.0, 0.85, 1.0), 0.5) * hot * (1.1 + vParam.x * 1.5);
+    float horizon = smoothstep(0.035, 0.0, abs(d - rc));
+    c += vec3(1.0, 0.9, 1.0) * horizon * (0.8 + vParam.x);
+    c = mix(c, vec3(0.0), coreM * (1.0 - horizon));
+    o = vec4(c, coreM);
     return;
   } else if (vKind == 4) {
     // ring

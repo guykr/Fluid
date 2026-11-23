@@ -1,13 +1,13 @@
 import {
   ARENA_H,
+  BUMPER_KICK,
   CELL,
+  KNOCK_SPEED,
+  KNOCK_TIME,
   FREEZE_TIME,
   GW,
   INTROS,
   INK_COLORS,
-  LAUNCHER_MAX_X,
-  LAUNCHER_MIN_X,
-  LAUNCHER_Y,
   MAX_BOUNCES,
   MIN_AIM,
   PALETTE,
@@ -15,16 +15,22 @@ import {
   SHOT_MAX_AGE,
   SHOT_RADIUS,
   SHOT_SPEED,
+  SPINNER_THICK,
   TRAIL_STAMP,
+  WELL_CORE,
+  WELL_RANGE,
+  WELL_SHOT_PULL,
+  WELL_WISP_PULL,
   WISP_RADIUS,
   WORLD_W,
   levelSpec,
   type LevelSpec,
   type PowerKind,
 } from './config';
-import { EMPTY, Grid, type ContactOut } from './grid';
+import { EMPTY, Grid, SOLID, type ContactOut } from './grid';
 import { clamp, rand } from './math';
 import { P_GLOW, P_INK, Particles } from './particles';
+import { TRACK_HOME, TRACK_LENGTH, trackAt, trackDelta, trackNearest, wrapS, type TrackPos } from './track';
 import { POWER_COLORS as POWER_RGB } from './config';
 
 export type Phase = 'title' | 'playing' | 'clearing' | 'cleared' | 'dying' | 'gameover';
@@ -49,6 +55,7 @@ export interface Wisp {
   kind: WispKind;
   biteCd: number; // eater: seconds until it can bite again
   hunting: number; // hunter: 0..1 how locked-on it is (for visuals)
+  kick: number; // seconds left of a knock or bumper fling (speed decays slowly)
 }
 
 export type WispKind = 'normal' | 'hunter' | 'eater';
@@ -86,6 +93,40 @@ export interface Peg {
   orbitR: number;
   orbitW: number;
   phase: number;
+  bumper: boolean; // springy: flings wisps, pays out when the shot hits it
+}
+
+/** A bar rotating about its centre. Shots and wisps bounce off it. */
+export interface Spinner {
+  x: number;
+  y: number;
+  len: number; // half length
+  angle: number;
+  pa: number; // previous angle (render interpolation)
+  w: number; // rad/s
+  flash: number;
+  born: number;
+  absorbedAt: number;
+  popped: boolean;
+}
+
+/** A gravity well: bends shots passing nearby, pulls wisps, solid core. */
+export interface Well {
+  x: number;
+  y: number;
+  flash: number;
+  seed: number;
+  born: number;
+  absorbedAt: number;
+  popped: boolean;
+}
+
+/** Anything round that bounces off obstacles (wisps, orbs). */
+interface Body {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
 }
 
 export interface Shot {
@@ -115,6 +156,8 @@ export type GameEvent =
   | { type: 'shoot' }
   | { type: 'bounce'; n: number }
   | { type: 'peg' }
+  | { type: 'knock' }
+  | { type: 'bumper' }
   | { type: 'capture'; cells: number; reveal: number; link: boolean; regions: number }
   | { type: 'seal-empty' }
   | { type: 'popup'; x: number; y: number; text: string; color: number; size: number }
@@ -142,8 +185,17 @@ interface Mover {
 
 const MOVE = 0;
 const BOUNCE = 1;
-const PEG = 2;
+const PEG = 2; // round peg or bumper (this.pegHit)
 const END = 3;
+const SPIN = 4; // spinner bar (this.spinHit)
+const CORE = 5; // gravity well core (this.wellHit)
+
+// what collideBody() last hit
+const HIT_NONE = 0;
+const HIT_PEG = 1;
+const HIT_BUMPER = 2;
+const HIT_SPINNER = 3;
+const HIT_WELL = 4;
 
 interface Wipe {
   t0: number;
@@ -165,6 +217,8 @@ export class Game {
   particles = new Particles(3500);
   wisps: Wisp[] = [];
   pegs: Peg[] = [];
+  spinners: Spinner[] = [];
+  wells: Well[] = [];
   orbs: PowerOrb[] = [];
   freezeUntil = 0;
   hardCharges = 0;
@@ -185,7 +239,23 @@ export class Game {
   clearBonus = 0;
   phaseTime = 0;
 
-  launcher = { x: WORLD_W / 2, px: WORLD_W / 2, targetX: WORLD_W / 2, vx: 0, angle: -Math.PI / 2, recoil: 0, recoilV: 0, move: 0 };
+  /** The turret rides a rail around all four walls (see track.ts). */
+  launcher = {
+    s: TRACK_HOME, // position on the rail
+    targetS: TRACK_HOME,
+    vs: 0,
+    x: WORLD_W / 2,
+    y: 0,
+    px: WORLD_W / 2,
+    py: 0,
+    nx: 0, // inward normal of the wall it sits on
+    ny: -1,
+    angle: -Math.PI / 2,
+    recoil: 0,
+    recoilV: 0,
+    move: 0,
+    firedAt: -10,
+  };
   queue: number[] = [];
   bounces = 1;
   trauma = 0;
@@ -195,8 +265,21 @@ export class Game {
   private demoTimer = 1.2;
   private contactTmp: ContactOut = { nx: 0, ny: 0 };
   private pegHit = -1;
+  private spinHit = -1;
+  private wellHit = -1;
+  // filled by closestOnSpinner()
+  private cx = 0;
+  private cy = 0;
+  // filled by collideBody(): the obstacle normal and closing speed of the last hit
+  private hitNx = 0;
+  private hitNy = 0;
+  private hitSpeed = 0;
+  private hitIndex = -1;
+
+  private trackTmp: TrackPos = { x: 0, y: 0, nx: 0, ny: -1 };
 
   constructor() {
+    this.placeLauncher(WORLD_W / 2, ARENA_H);
     try {
       this.best = Number(localStorage.getItem('inkbound.best') || 0) || 0;
     } catch {
@@ -264,14 +347,49 @@ export class Game {
     this.wisps = [];
     const t = this.t;
 
-    // Pegs: spread out, away from the launcher zone and walls.
+    this.spinners = [];
+    this.wells = [];
     let guard = 0;
-    while (this.pegs.length < this.spec.pegs && guard++ < 2000) {
-      const r = rand(12, 22);
+
+    // Gravity wells first: they need the most room.
+    while (this.wells.length < this.spec.wells && guard++ < 2000) {
+      const x = rand(120, WORLD_W - 120);
+      const y = rand(150, ARENA_H - 330);
+      if (this.blocked(x, y, WELL_CORE, 150)) continue;
+      this.wells.push({ x, y, flash: 0, seed: rand(0, 100), born: t + 0.3 + this.wells.length * 0.1, absorbedAt: -1, popped: false });
+    }
+
+    guard = 0;
+    while (this.spinners.length < this.spec.spinners && guard++ < 2000) {
+      const len = rand(40, 56);
+      const x = rand(len + 40, WORLD_W - len - 40);
+      const y = rand(110, ARENA_H - 270);
+      if (this.blocked(x, y, len, 50)) continue;
+      const a = rand(0, Math.PI);
+      this.spinners.push({
+        x,
+        y,
+        len,
+        angle: a,
+        pa: a,
+        w: rand(0.6, 1.1) * (Math.random() < 0.5 ? -1 : 1),
+        flash: 0,
+        born: t + 0.35 + this.spinners.length * 0.08,
+        absorbedAt: -1,
+        popped: false,
+      });
+    }
+
+    // Pegs, then bumpers: spread out, away from the launcher zone and walls.
+    guard = 0;
+    const roundTotal = this.spec.pegs + this.spec.bumpers;
+    while (this.pegs.length < roundTotal && guard++ < 2000) {
+      const bumper = this.pegs.length >= this.spec.pegs;
+      const r = bumper ? rand(15, 19) : rand(12, 22);
       const x = rand(60, WORLD_W - 60);
       const y = rand(70, ARENA_H - 230);
-      if (this.pegs.some((p) => Math.hypot(p.x - x, p.y - y) < p.r + r + 80)) continue;
-      const drift = this.pegs.length < this.spec.drifters;
+      if (this.blocked(x, y, r, 80)) continue;
+      const drift = !bumper && this.pegs.length < this.spec.drifters;
       const orbitR = drift ? rand(30, 60) : 0;
       if (drift && (x - orbitR < 50 || x + orbitR > WORLD_W - 50 || y - orbitR * 0.6 < 60)) continue;
       this.pegs.push({
@@ -291,6 +409,7 @@ export class Game {
         orbitR,
         orbitW: drift ? rand(0.5, 0.9) * (Math.random() < 0.5 ? -1 : 1) : 0,
         phase: rand(0, Math.PI * 2),
+        bumper,
       });
     }
     this.placePegs(0);
@@ -300,7 +419,7 @@ export class Game {
     while (this.wisps.length < this.spec.wisps && guard++ < 2000) {
       const x = rand(60, WORLD_W - 60);
       const y = rand(60, ARENA_H * 0.6);
-      if (this.pegs.some((p) => Math.hypot(p.x - x, p.y - y) < p.r + WISP_RADIUS + 20)) continue;
+      if (this.blocked(x, y, WISP_RADIUS, 20)) continue;
       if (this.wisps.some((w) => Math.hypot(w.x - x, w.y - y) < WISP_RADIUS * 4)) continue;
       const a = rand(0, Math.PI * 2);
       const idx = this.wisps.length;
@@ -310,6 +429,7 @@ export class Game {
         kind,
         biteCd: 1,
         hunting: 0,
+        kick: 0,
         x,
         y,
         px: x,
@@ -339,6 +459,79 @@ export class Game {
     }
   }
 
+  /** True if a circle at (x, y) of radius r would crowd an obstacle (by `gap`). */
+  private blocked(x: number, y: number, r: number, gap: number) {
+    for (const p of this.pegs) if (Math.hypot(p.x - x, p.y - y) < p.r + r + gap) return true;
+    for (const sp of this.spinners) if (Math.hypot(sp.x - x, sp.y - y) < sp.len + r + gap) return true;
+    for (const w of this.wells) if (Math.hypot(w.x - x, w.y - y) < WELL_CORE + 40 + r + gap) return true;
+    return false;
+  }
+
+  /** Closest point on a spinner's centre line to (x, y), into this.cx / this.cy. */
+  private closestOnSpinner(sp: Spinner, x: number, y: number) {
+    const ux = Math.cos(sp.angle);
+    const uy = Math.sin(sp.angle);
+    const k = clamp((x - sp.x) * ux + (y - sp.y) * uy, -sp.len, sp.len);
+    this.cx = sp.x + ux * k;
+    this.cy = sp.y + uy * k;
+  }
+
+  /**
+   * Push a round body out of every live obstacle it overlaps and reflect its
+   * velocity. Returns what it hit last (HIT_*), with the normal in hitNx/hitNy,
+   * the closing speed in hitSpeed and the obstacle index in hitIndex.
+   */
+  private collideBody(b: Body, r: number): number {
+    let hit = HIT_NONE;
+    const t = this.t;
+    const resolve = (ox: number, oy: number, R: number) => {
+      const dx = b.x - ox;
+      const dy = b.y - oy;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= R * R) return false;
+      const d = Math.sqrt(d2) || 1;
+      const ux = d2 > 0 ? dx / d : 0;
+      const uy = d2 > 0 ? dy / d : -1;
+      b.x = ox + ux * R;
+      b.y = oy + uy * R;
+      const dot = b.vx * ux + b.vy * uy;
+      this.hitNx = ux;
+      this.hitNy = uy;
+      this.hitSpeed = Math.max(0, -dot);
+      if (dot < 0) {
+        b.vx -= 2 * dot * ux;
+        b.vy -= 2 * dot * uy;
+      }
+      return true;
+    };
+    for (let i = 0; i < this.pegs.length; i++) {
+      const p = this.pegs[i];
+      if (p.absorbedAt >= 0) continue;
+      if (resolve(p.x, p.y, p.r + r)) {
+        hit = p.bumper ? HIT_BUMPER : HIT_PEG;
+        this.hitIndex = i;
+      }
+    }
+    for (let i = 0; i < this.spinners.length; i++) {
+      const sp = this.spinners[i];
+      if (sp.absorbedAt >= 0 || t < sp.born) continue;
+      this.closestOnSpinner(sp, b.x, b.y);
+      if (resolve(this.cx, this.cy, SPINNER_THICK + r)) {
+        hit = HIT_SPINNER;
+        this.hitIndex = i;
+      }
+    }
+    for (let i = 0; i < this.wells.length; i++) {
+      const w = this.wells[i];
+      if (w.absorbedAt >= 0 || t < w.born) continue;
+      if (resolve(w.x, w.y, WELL_CORE + r)) {
+        hit = HIT_WELL;
+        this.hitIndex = i;
+      }
+    }
+    return hit;
+  }
+
   private spawnOrb(born: number) {
     const grid = this.grid;
     const n = this.contactTmp;
@@ -346,7 +539,7 @@ export class Game {
       const x = rand(50, WORLD_W - 50);
       const y = rand(60, ARENA_H - 160);
       if (grid.stateAt(x, y) !== EMPTY || grid.contact(x, y, ORB_RADIUS + 14, n)) continue;
-      if (this.pegs.some((p) => p.absorbedAt < 0 && Math.hypot(p.x - x, p.y - y) < p.r + ORB_RADIUS + 20)) continue;
+      if (this.blocked(x, y, ORB_RADIUS, 20)) continue;
       const roll = Math.random();
       const kind: PowerKind = roll < 0.42 ? 'freeze' : roll < 0.84 || this.lives >= 6 ? 'harden' : 'drop';
       const a = rand(0, Math.PI * 2);
@@ -374,16 +567,70 @@ export class Game {
   // ---------------------------------------------------------------- input
 
   aimAt(wx: number, wy: number) {
-    const dx = wx - this.launcher.x;
-    const dy = Math.min(wy - LAUNCHER_Y, -1);
-    let a = Math.atan2(dy, dx);
-    if (a > -MIN_AIM) a = dx >= 0 ? -MIN_AIM : -Math.PI + MIN_AIM;
-    a = clamp(a, -Math.PI + MIN_AIM, -MIN_AIM);
-    this.launcher.angle = a;
+    const L = this.launcher;
+    const dx = wx - L.x;
+    const dy = wy - L.y;
+    if (dx * dx + dy * dy < 1) return;
+    L.angle = this.clampAim(Math.atan2(dy, dx));
   }
 
+  /** Keep an aim angle pointing into the board: within 90deg - MIN_AIM of the wall's normal. */
+  private clampAim(a: number) {
+    const L = this.launcher;
+    const an = Math.atan2(L.ny, L.nx);
+    let rel = a - an;
+    rel = Math.atan2(Math.sin(rel), Math.cos(rel));
+    const lim = Math.PI / 2 - MIN_AIM;
+    return an + clamp(rel, -lim, lim);
+  }
+
+  /** Slide the launcher along the walls toward the rail point nearest (wx, wy). */
+  moveLauncherToward(wx: number, wy: number) {
+    this.launcher.targetS = trackNearest(wx, wy);
+  }
+
+  /** Slide the launcher to `x` on the bottom wall. */
   moveLauncherTo(x: number) {
-    this.launcher.targetX = clamp(x, LAUNCHER_MIN_X, LAUNCHER_MAX_X);
+    this.moveLauncherToward(x, ARENA_H);
+  }
+
+  /** Put the launcher at the rail point nearest (x, y) at once, keeping its aim relative to the wall. */
+  placeLauncher(x: number, y: number) {
+    const L = this.launcher;
+    const rel = L.angle - Math.atan2(L.ny, L.nx);
+    L.s = L.targetS = trackNearest(x, y);
+    L.vs = 0;
+    this.syncLauncher();
+    L.px = L.x;
+    L.py = L.y;
+    L.angle = this.clampAim(Math.atan2(L.ny, L.nx) + rel);
+  }
+
+  /** Position and wall normal from the rail position; re-clamp the aim to the new wall. */
+  private syncLauncher() {
+    const L = this.launcher;
+    const p = trackAt(L.s, this.trackTmp);
+    L.x = p.x;
+    L.y = p.y;
+    L.nx = p.nx;
+    L.ny = p.ny;
+    L.angle = this.clampAim(L.angle);
+  }
+
+  /**
+   * Where a shot fired along (dx, dy) starts: just behind the pivot, stepped
+   * back until it is inside solid wall, so the trail is always anchored (the
+   * pivot sits slightly off the walls on the rounded corners).
+   */
+  private launchOrigin(dx: number, dy: number): [number, number] {
+    const L = this.launcher;
+    let x = L.x - L.nx * 2;
+    let y = L.y - L.ny * 2;
+    for (let k = 0; k < 20 && this.grid.stateAt(x, y) === EMPTY; k++) {
+      x -= dx * 2;
+      y -= dy * 2;
+    }
+    return [x, y];
   }
 
   canFire() {
@@ -397,13 +644,14 @@ export class Game {
     const dy = Math.sin(L.angle);
     const color = this.queue.shift()!;
     this.queue.push(this.randomInk());
-    // The shot starts at the pivot, inside the wall, and "tunnels" out so its
-    // trail is always anchored to solid ground.
+    // The shot starts inside the wall and "tunnels" out, so its trail is
+    // always anchored to solid ground.
+    const [ox, oy] = this.launchOrigin(dx, dy);
     this.shot = {
-      x: L.x,
-      y: LAUNCHER_Y + 2,
-      px: L.x,
-      py: LAUNCHER_Y + 2,
+      x: ox,
+      y: oy,
+      px: ox,
+      py: oy,
       vx: dx,
       vy: dy,
       color,
@@ -419,22 +667,13 @@ export class Game {
       this.shot.hard = true;
     }
     L.recoilV -= 260;
+    L.firedAt = this.t;
     if (this.phase === 'playing') this.stats.shots++;
     const c = PALETTE[color];
     for (let k = 0; k < 14; k++) {
       const a = L.angle + rand(-0.5, 0.5);
       const s = rand(80, 340);
-      this.particles.spawn(
-        L.x + dx * 26,
-        LAUNCHER_Y + dy * 26,
-        Math.cos(a) * s,
-        Math.sin(a) * s,
-        rand(0.2, 0.45),
-        rand(2, 5),
-        c,
-        P_GLOW,
-        5,
-      );
+      this.particles.spawn(L.x + dx * 26, L.y + dy * 26, Math.cos(a) * s, Math.sin(a) * s, rand(0.2, 0.45), rand(2, 5), c, P_GLOW, 5);
     }
     this.events.push({ type: 'shoot' });
     return true;
@@ -512,17 +751,22 @@ export class Game {
   private updateLauncher(dt: number) {
     const L = this.launcher;
     L.px = L.x;
-    if (L.move !== 0) this.moveLauncherTo(L.targetX + L.move * 420 * dt);
-    // critically damped spring toward the target position
+    L.py = L.y;
+    if (L.move !== 0) L.targetS = wrapS(L.targetS + L.move * 420 * dt);
+    // critically damped spring toward the target, the short way round the
+    // loop, with a speed cap so long trips visibly slide along the walls
     const k = 260;
     const c = 2 * Math.sqrt(k);
-    L.vx += (k * (L.targetX - L.x) - c * L.vx) * dt;
-    L.x += L.vx * dt;
+    L.vs += (k * trackDelta(L.s, L.targetS) - c * L.vs) * dt;
+    L.vs = clamp(L.vs, -1500, 1500);
+    L.s = wrapS(L.s + L.vs * dt);
+    this.syncLauncher();
     L.recoilV += (-900 * L.recoil - 30 * L.recoilV) * dt;
     L.recoil += L.recoilV * dt;
   }
 
   private moveShot(m: Mover, ds: number, maxContacts: number): number {
+    if (m.inOpen && this.wells.length > 0) this.bend(m, ds);
     const nx = m.x + m.vx * ds;
     const ny = m.y + m.vy * ds;
     const grid = this.grid;
@@ -541,6 +785,10 @@ export class Game {
       if (m.y < 4) {
         m.y = 4;
         m.vy = Math.abs(m.vy);
+      }
+      if (m.y > ARENA_H - 4) {
+        m.y = ARENA_H - 4;
+        m.vy = -Math.abs(m.vy);
       }
       if (grid.stateAt(m.x, m.y) === EMPTY && !grid.contact(m.x, m.y, SHOT_COLLIDE, n)) m.inOpen = true;
       return MOVE;
@@ -567,6 +815,23 @@ export class Game {
         return PEG;
       }
     }
+    for (let i = 0; i < this.spinners.length; i++) {
+      const sp = this.spinners[i];
+      if (sp.absorbedAt >= 0 || this.t < sp.born) continue;
+      this.closestOnSpinner(sp, nx, ny);
+      if (this.reflectOff(m, nx, ny, this.cx, this.cy, SPINNER_THICK + SHOT_COLLIDE + 1)) {
+        this.spinHit = i;
+        return SPIN;
+      }
+    }
+    for (let i = 0; i < this.wells.length; i++) {
+      const w = this.wells[i];
+      if (w.absorbedAt >= 0 || this.t < w.born) continue;
+      if (this.reflectOff(m, nx, ny, w.x, w.y, WELL_CORE + SHOT_COLLIDE + 1)) {
+        this.wellHit = i;
+        return CORE;
+      }
+    }
     if (grid.contact(nx, ny, SHOT_COLLIDE, n)) {
       let ux = n.nx;
       let uy = n.ny;
@@ -591,6 +856,46 @@ export class Game {
     return MOVE;
   }
 
+  /** If (nx, ny) is within R of (ox, oy), reflect the mover off that point and park it on the surface. */
+  private reflectOff(m: Mover, nx: number, ny: number, ox: number, oy: number, R: number) {
+    const dx = nx - ox;
+    const dy = ny - oy;
+    const d2 = dx * dx + dy * dy;
+    if (d2 >= R * R) return false;
+    const d = Math.sqrt(d2) || 1;
+    const ux = d2 > 0 ? dx / d : -m.vx;
+    const uy = d2 > 0 ? dy / d : -m.vy;
+    const dot = m.vx * ux + m.vy * uy;
+    if (dot < 0) {
+      m.vx -= 2 * dot * ux;
+      m.vy -= 2 * dot * uy;
+    }
+    m.x = ox + ux * (R + 0.01);
+    m.y = oy + uy * (R + 0.01);
+    return true;
+  }
+
+  /** Gravity wells curve a shot's heading (its speed stays the same). */
+  private bend(m: Mover, ds: number) {
+    let vx = m.vx;
+    let vy = m.vy;
+    for (const w of this.wells) {
+      if (w.absorbedAt >= 0 || this.t < w.born) continue;
+      const dx = w.x - m.x;
+      const dy = w.y - m.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 > WELL_RANGE * WELL_RANGE) continue;
+      const d = Math.sqrt(d2) || 1;
+      const fall = 1 - d / WELL_RANGE;
+      const a = (WELL_SHOT_PULL * fall * fall * ds) / (d2 + 900);
+      vx += (dx / d) * a;
+      vy += (dy / d) * a;
+    }
+    const l = Math.hypot(vx, vy) || 1;
+    m.vx = vx / l;
+    m.vy = vy / l;
+  }
+
   private updateShot(dt: number) {
     const s = this.shot;
     if (!s) return;
@@ -606,10 +911,27 @@ export class Game {
       if (r === PEG) {
         const p = this.pegs[this.pegHit];
         p.flash = 1;
-        p.wobV += 9;
+        p.wobV += p.bumper ? 16 : 9;
+        if (p.bumper) {
+          this.events.push({ type: 'bumper' });
+          if (this.phase === 'playing') {
+            this.score += 25;
+            this.events.push({ type: 'popup', x: p.x, y: p.y - p.r - 12, text: '+25', color: -1, size: 0.6 });
+          }
+        } else this.events.push({ type: 'peg' });
+        this.ripples.push({ x: s.x, y: s.y, t0: this.t, amp: 0.35 });
+        this.sparks(s.x, s.y, s.vx, s.vy, c, 10);
+      } else if (r === SPIN) {
+        const sp = this.spinners[this.spinHit];
+        sp.flash = 1;
         this.events.push({ type: 'peg' });
         this.ripples.push({ x: s.x, y: s.y, t0: this.t, amp: 0.35 });
         this.sparks(s.x, s.y, s.vx, s.vy, c, 10);
+      } else if (r === CORE) {
+        this.wells[this.wellHit].flash = 1;
+        this.events.push({ type: 'peg' });
+        this.ripples.push({ x: s.x, y: s.y, t0: this.t, amp: 0.45 });
+        this.sparks(s.x, s.y, s.vx, s.vy, c, 12);
       } else if (r === BOUNCE) {
         s.bounces++;
         this.events.push({ type: 'bounce', n: s.bounces });
@@ -627,14 +949,7 @@ export class Game {
         for (const w of this.wisps) {
           if (w.popAt >= 0 || this.t < w.born) continue;
           const R = w.r + SHOT_RADIUS * 0.8;
-          if ((w.x - s.x) ** 2 + (w.y - s.y) ** 2 < R * R) {
-            if (s.hard) {
-              w.hot = Math.max(w.hot, 0.4);
-              continue;
-            }
-            this.breakTrail(w);
-            return;
-          }
+          if ((w.x - s.x) ** 2 + (w.y - s.y) ** 2 < R * R) this.knock(w, s);
         }
       }
     }
@@ -661,6 +976,63 @@ export class Game {
         3,
       );
     }
+  }
+
+  /**
+   * The head of the shot strikes a wisp: shove it sideways, clear of the
+   * ribbon being laid, rather than splashing the ink.
+   */
+  private knock(w: Wisp, s: Shot) {
+    const grid = this.grid;
+    const dx = w.x - s.x;
+    const dy = w.y - s.y;
+    const along = dx * s.vx + dy * s.vy;
+    let lx = dx - along * s.vx;
+    let ly = dy - along * s.vy;
+    let ll = Math.hypot(lx, ly);
+    if (ll < 0.5) {
+      // dead centre: pick a side
+      const side = Math.random() < 0.5 ? 1 : -1;
+      lx = -s.vy * side;
+      ly = s.vx * side;
+      ll = 1;
+    }
+    lx /= ll;
+    ly /= ll;
+    // Far enough to the side that the wisp's splash test can't reach the ribbon.
+    const park = w.r * 0.85 + CELL * 0.5 + TRAIL_STAMP + 2;
+    let px = s.x + lx * park;
+    let py = s.y + ly * park;
+    if (grid.stateAt(px, py) !== EMPTY) {
+      const qx = s.x - lx * park;
+      const qy = s.y - ly * park;
+      if (grid.stateAt(qx, qy) === EMPTY) {
+        lx = -lx;
+        ly = -ly;
+        px = qx;
+        py = qy;
+      }
+    }
+    w.x = px;
+    w.y = py;
+    let kx = lx * 0.85 + s.vx * 0.5;
+    let ky = ly * 0.85 + s.vy * 0.5;
+    const kl = Math.hypot(kx, ky) || 1;
+    kx /= kl;
+    ky /= kl;
+    const speed = Math.max(KNOCK_SPEED * (s.hard ? 1.25 : 1), w.speed * 2);
+    w.vx = kx * speed;
+    w.vy = ky * speed;
+    w.kick = KNOCK_TIME;
+    w.hunting = 0;
+    this.impact(w, -lx, -ly, speed * 0.9);
+    const hx = s.x + lx * (park - w.r);
+    const hy = s.y + ly * (park - w.r);
+    this.particles.burst(hx, hy, 14, 320, 0.45, 3.5, [0.9, 0.95, 1], P_GLOW);
+    this.sparks(hx, hy, lx, ly, PALETTE[s.color], 8);
+    this.ripples.push({ x: hx, y: hy, t0: this.t, amp: 0.55 });
+    this.trauma = Math.min(1, this.trauma + 0.18);
+    this.events.push({ type: 'knock' });
   }
 
   private sparks(x: number, y: number, vx: number, vy: number, c: readonly number[], n: number) {
@@ -728,6 +1100,17 @@ export class Game {
         p.absorbedAt = t + Math.max(0, grid.revealAt[i] - t);
         gained += 150;
         if (this.phase === 'playing') this.events.push({ type: 'popup', x: p.x, y: p.y - 10, text: '+150', color: 0, size: 0.75 });
+        this.events.push({ type: 'absorb' });
+      }
+    }
+
+    for (const ob of [...this.spinners, ...this.wells]) {
+      if (ob.absorbedAt >= 0) continue;
+      const i = grid.cellIndex(ob.x, ob.y);
+      if (i >= 0 && grid.state[i] !== EMPTY) {
+        ob.absorbedAt = t + Math.max(0, grid.revealAt[i] - t);
+        gained += 200;
+        if (this.phase === 'playing') this.events.push({ type: 'popup', x: ob.x, y: ob.y - 10, text: '+200', color: 0, size: 0.8 });
         this.events.push({ type: 'absorb' });
       }
     }
@@ -804,6 +1187,7 @@ export class Game {
     this.score += this.clearBonus;
     this.wisps.forEach((w, i) => (w.popAt = this.t + 0.5 + i * 0.22));
     for (const p of this.pegs) if (p.absorbedAt < 0) p.absorbedAt = this.t + 0.3 + Math.random() * 0.8;
+    for (const ob of [...this.spinners, ...this.wells]) if (ob.absorbedAt < 0) ob.absorbedAt = this.t + 0.3 + Math.random() * 0.8;
     for (const o of this.orbs) {
       if (o.claimAt >= 0) continue;
       this.particles.burst(o.x, o.y, 20, 260, 0.6, 4, POWER_RGB[o.kind], P_GLOW);
@@ -833,6 +1217,7 @@ export class Game {
       if (t < w.born) continue;
       w.hot = Math.max(0, w.hot - dt * 1.5);
       w.biteCd -= dt;
+      w.kick = Math.max(0, w.kick - dt);
       const shot = this.shot;
       const hardInk = !!shot && shot.hard;
       // Freeze slows the whole wisp clock (movement and steering).
@@ -841,7 +1226,8 @@ export class Game {
       // Hunters steer toward the nearest wet ink.
       let boost = 1;
       if (w.kind === 'hunter') {
-        const target = shot && shot.inOpen && !hardInk ? this.nearestWet(w.x, w.y) : null;
+        // a freshly knocked hunter is dazed and doesn't steer
+        const target = shot && shot.inOpen && !hardInk && w.kick <= 0 ? this.nearestWet(w.x, w.y) : null;
         w.hunting = Math.max(0, Math.min(1, w.hunting + (target ? dt * 3 : -dt * 2)));
         if (target) {
           const desired = Math.atan2(target[1] - w.y, target[0] - w.x);
@@ -856,13 +1242,26 @@ export class Game {
         }
       }
 
+      // gravity wells pull wisps in
+      for (const g of this.wells) {
+        if (g.absorbedAt >= 0 || t < g.born) continue;
+        const dx = g.x - w.x;
+        const dy = g.y - w.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > WELL_RANGE * WELL_RANGE) continue;
+        const d = Math.sqrt(d2) || 1;
+        const fall = 1 - d / WELL_RANGE;
+        const a = (WELL_WISP_PULL * fall * fall) / (d2 + 1600);
+        w.vx += (dx / d) * a * wdt;
+        w.vy += (dy / d) * a * wdt;
+      }
+
       // deformation spring (jelly squash on impact)
       w.defV += (-520 * w.def - 9 * w.defV) * dt;
       w.def = clamp(w.def + w.defV * dt, -0.4, 0.4);
 
       const nx = w.x + w.vx * wdt;
       const ny = w.y + w.vy * wdt;
-      let moved = false;
       if (grid.contact(nx, ny, w.r, n, hardInk)) {
         const dot = w.vx * n.nx + w.vy * n.ny;
         if (dot < 0) {
@@ -873,41 +1272,43 @@ export class Game {
         } else {
           w.x = nx;
           w.y = ny;
-          moved = true;
         }
       } else {
         w.x = nx;
         w.y = ny;
-        moved = true;
       }
-      if (!moved && grid.stateAt(w.x, w.y) !== EMPTY) {
+      // pegs, bumpers, spinners, well cores
+      const hit = this.collideBody(w, w.r);
+      if (hit !== HIT_NONE) {
+        const i = this.hitIndex;
+        if (hit === HIT_BUMPER) {
+          const p = this.pegs[i];
+          const sp = Math.max(BUMPER_KICK, Math.hypot(w.vx, w.vy));
+          w.vx = this.hitNx * sp;
+          w.vy = this.hitNy * sp;
+          w.kick = Math.max(w.kick, KNOCK_TIME * 0.7);
+          p.flash = 1;
+          p.wobV += 10;
+          this.impact(w, this.hitNx, this.hitNy, sp * 0.8);
+          this.events.push({ type: 'bumper' });
+        } else {
+          if (hit === HIT_SPINNER) {
+            // the bar's surface is moving: it swats the wisp along
+            const sp = this.spinners[i];
+            const sw = sp.w * (this.frozen() ? 0.3 : 1);
+            w.vx += -sw * (this.cy - sp.y) * 1.6;
+            w.vy += sw * (this.cx - sp.x) * 1.6;
+            sp.flash = Math.max(sp.flash, 0.5);
+          } else if (hit === HIT_PEG) this.pegs[i].wobV += 4;
+          if (this.hitSpeed > 0) this.impact(w, this.hitNx, this.hitNy, this.hitSpeed);
+        }
+      }
+      // never rest inside territory (collisions can push a wisp into it)
+      if (grid.stateAt(w.x, w.y) === SOLID) {
         const e = grid.nearestEmpty(w.x, w.y, 10);
         if (e) {
           w.x = e[0];
           w.y = e[1];
-        }
-      }
-
-      // pegs
-      for (const p of this.pegs) {
-        if (p.absorbedAt >= 0) continue;
-        const dx = w.x - p.x;
-        const dy = w.y - p.y;
-        const R = w.r + p.r;
-        const d2 = dx * dx + dy * dy;
-        if (d2 < R * R) {
-          const d = Math.sqrt(d2) || 1;
-          const ux = dx / d;
-          const uy = dy / d;
-          w.x = p.x + ux * R;
-          w.y = p.y + uy * R;
-          const dot = w.vx * ux + w.vy * uy;
-          if (dot < 0) {
-            w.vx -= 2 * dot * ux;
-            w.vy -= 2 * dot * uy;
-            this.impact(w, ux, uy, -dot);
-            p.wobV += 4;
-          }
         }
       }
 
@@ -917,8 +1318,9 @@ export class Game {
       }
 
       // keep speed near nominal (gentle, so collisions still read as physical)
+      // after a knock it coasts back down slowly, so the shove reads
       const sp = Math.hypot(w.vx, w.vy) || 1;
-      const k = 1 + ((w.speed * boost) / sp - 1) * Math.min(1, dt * 2);
+      const k = 1 + ((w.speed * boost) / sp - 1) * Math.min(1, dt * (w.kick > 0 ? 0.7 : 2));
       w.vx *= k;
       w.vy *= k;
     }
@@ -1049,23 +1451,7 @@ export class Game {
         o.x = nx;
         o.y = ny;
       }
-      for (const p of this.pegs) {
-        if (p.absorbedAt >= 0) continue;
-        const dx = o.x - p.x;
-        const dy = o.y - p.y;
-        const R = p.r + ORB_RADIUS;
-        const d2 = dx * dx + dy * dy;
-        if (d2 < R * R && d2 > 0) {
-          const d = Math.sqrt(d2);
-          o.x = p.x + (dx / d) * R;
-          o.y = p.y + (dy / d) * R;
-          const dot = (o.vx * dx + o.vy * dy) / d;
-          if (dot < 0) {
-            o.vx -= (2 * dot * dx) / d;
-            o.vy -= (2 * dot * dy) / d;
-          }
-        }
-      }
+      this.collideBody(o, ORB_RADIUS);
     }
     if (this.phase === 'playing' && free < this.spec.powerups) {
       this.orbTimer -= dt;
@@ -1105,6 +1491,20 @@ export class Game {
 
   private updatePegs(dt: number) {
     this.placePegs(dt);
+    const slow = this.frozen() ? 0.3 : 1;
+    for (const sp of this.spinners) {
+      sp.pa = sp.angle;
+      if (sp.absorbedAt < 0) sp.angle += sp.w * dt * slow;
+      sp.flash = Math.max(0, sp.flash - dt * 3);
+    }
+    for (const w of this.wells) w.flash = Math.max(0, w.flash - dt * 2.5);
+    for (const ob of [...this.spinners, ...this.wells]) {
+      if (ob.absorbedAt >= 0 && !ob.popped && this.t >= ob.absorbedAt) {
+        ob.popped = true;
+        this.particles.burst(ob.x, ob.y, 32, 340, 0.8, 4.5, [1, 0.9, 1], P_GLOW);
+        this.ripples.push({ x: ob.x, y: ob.y, t0: this.t, amp: 0.6 });
+      }
+    }
     for (const p of this.pegs) {
       // a drifter that wanders into territory is swallowed
       if (p.orbitR > 0 && p.absorbedAt < 0 && this.t > p.born && this.phase === 'playing') {
@@ -1129,12 +1529,15 @@ export class Game {
   private updateDemo(dt: number) {
     if (this.wipe) return;
     this.demoTimer -= dt;
-    // wander the launcher a bit
+    // wander the launcher around the walls
+    const L = this.launcher;
     if (!this.shot && this.demoTimer < 0.9 && this.demoTimer + dt >= 0.9) {
-      this.moveLauncherTo(rand(120, WORLD_W - 120));
+      L.targetS = wrapS(L.s + rand(-0.3, 0.3) * TRACK_LENGTH);
     }
-    const target = -Math.PI / 2 + Math.sin(this.t * 0.7) * 0.9;
-    this.launcher.angle += (target - this.launcher.angle) * Math.min(1, dt * 3);
+    const target = Math.atan2(L.ny, L.nx) + Math.sin(this.t * 0.7) * 0.9;
+    let da = target - L.angle;
+    da = Math.atan2(Math.sin(da), Math.cos(da));
+    L.angle = this.clampAim(L.angle + da * Math.min(1, dt * 3));
     if (this.demoTimer <= 0 && !this.shot) {
       this.bounces = Math.random() < 0.5 ? 1 : Math.random() < 0.5 ? 0 : 2;
       this.fire();
@@ -1151,7 +1554,8 @@ export class Game {
     const L = this.launcher;
     const dx = Math.cos(L.angle);
     const dy = Math.sin(L.angle);
-    const m: Mover = { x: L.x, y: LAUNCHER_Y + 2, vx: dx, vy: dy, inOpen: false, contacts: 0 };
+    const [ox, oy] = this.launchOrigin(dx, dy);
+    const m: Mover = { x: ox, y: oy, vx: dx, vy: dy, inOpen: false, contacts: 0 };
     const spacing = 16;
     let acc = 0;
     let travelled = 0;

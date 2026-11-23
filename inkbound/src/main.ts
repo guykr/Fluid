@@ -1,5 +1,5 @@
 import './style.css';
-import { ARENA_H, LAUNCHER_Y, MAX_BOUNCES, STEP, WORLD_W } from './config';
+import { ARENA_H, MAX_BOUNCES, STEP, WORLD_W } from './config';
 import { Sound } from './audio';
 import { DebugOverlay } from './debug';
 import { Game } from './game';
@@ -56,15 +56,33 @@ function togglePause() {
 
 interface Touchy {
   id: number;
-  mode: 'aim' | 'bay';
+  mode: 'aim' | 'bay' | 'move';
   startX: number;
   startY: number;
   moved: boolean;
 }
 let active: Touchy | null = null;
+/** Last mouse position over the board, so the aim keeps tracking it while the launcher slides. */
+let mouseAim: [number, number] | null = null;
+
+/** How close (world units) a press must be to the turret to grab it. */
+const GRAB_R = 46;
 
 function inBay(wy: number) {
   return wy > ARENA_H + 4;
+}
+
+function inBoard(wx: number, wy: number) {
+  return wx >= 0 && wx <= WORLD_W && wy >= 0 && wy <= ARENA_H;
+}
+
+function nearTurret(wx: number, wy: number) {
+  const L = game.launcher;
+  return Math.hypot(wx - L.x, wy - L.y) < GRAB_R;
+}
+
+function setCursor(c: string) {
+  if (canvas.style.cursor !== c) canvas.style.cursor = c;
 }
 
 function bayTap(wx: number) {
@@ -86,23 +104,30 @@ canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   const [wx, wy] = renderer.screenToWorld(e.clientX, e.clientY);
   if (game.phase !== 'playing' || game.paused) return;
+  if (e.pointerType === 'mouse' && e.button === 2) {
+    game.swapColors();
+    return;
+  }
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  const start = { id: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false };
   if (inBay(wy)) {
-    active = { id: e.pointerId, mode: 'bay', startX: e.clientX, startY: e.clientY, moved: false };
+    active = { ...start, mode: 'bay' };
+    return;
+  }
+  // Grab the turret, or press anywhere off the board, to slide it along the walls.
+  if (nearTurret(wx, wy) || !inBoard(wx, wy)) {
+    active = { ...start, mode: 'move' };
+    if (!inBoard(wx, wy)) game.moveLauncherToward(wx, wy);
+    setCursor('grabbing');
     return;
   }
   if (e.pointerType === 'mouse') {
-    if (e.button === 2) {
-      game.swapColors();
-      return;
-    }
-    if (e.button === 0) {
-      game.aimAt(wx, wy);
-      game.fire();
-    }
+    game.aimAt(wx, wy);
+    game.fire();
     return;
   }
   // touch / pen: aim while held, fire on release
-  active = { id: e.pointerId, mode: 'aim', startX: e.clientX, startY: e.clientY, moved: false };
+  active = { ...start, mode: 'aim' };
   game.aimAt(wx, wy);
 });
 
@@ -110,26 +135,33 @@ canvas.addEventListener('pointermove', (e) => {
   const [wx, wy] = renderer.screenToWorld(e.clientX, e.clientY);
   if (active && active.id === e.pointerId) {
     if (Math.hypot(e.clientX - active.startX, e.clientY - active.startY) > 8) active.moved = true;
-    if (active.mode === 'bay') {
-      if (active.moved) game.moveLauncherTo(wx);
-    } else {
-      game.aimAt(wx, Math.min(wy, LAUNCHER_Y - 2));
-    }
+    if (active.mode === 'aim') game.aimAt(wx, wy);
+    else if (active.moved) game.moveLauncherToward(wx, wy);
     return;
   }
-  if (e.pointerType === 'mouse' && !inBay(wy)) game.aimAt(wx, wy);
+  if (e.pointerType !== 'mouse') return;
+  const playing = game.phase === 'playing' && !game.paused;
+  const grab = playing && (nearTurret(wx, wy) || (!inBoard(wx, wy) && !inBay(wy)));
+  setCursor(grab ? 'grab' : 'crosshair');
+  mouseAim = inBoard(wx, wy) && !nearTurret(wx, wy) ? [wx, wy] : null;
+  if (mouseAim) game.aimAt(wx, wy);
+});
+
+canvas.addEventListener('pointerleave', () => {
+  mouseAim = null;
 });
 
 function endPointer(e: PointerEvent, cancelled: boolean) {
   if (!active || active.id !== e.pointerId) return;
   const a = active;
   active = null;
+  if (a.mode === 'move') setCursor('grab');
   if (cancelled || game.phase !== 'playing') return;
   const [wx, wy] = renderer.screenToWorld(e.clientX, e.clientY);
   if (a.mode === 'bay') {
-    if (!a.moved && !bayTap(wx)) game.moveLauncherTo(wx);
-  } else if (!inBay(wy)) {
-    game.aimAt(wx, Math.min(wy, LAUNCHER_Y - 2));
+    if (!a.moved && !bayTap(wx)) game.moveLauncherToward(wx, wy);
+  } else if (a.mode === 'aim' && !inBay(wy)) {
+    game.aimAt(wx, wy);
     game.fire();
   }
 }
@@ -211,7 +243,8 @@ window.addEventListener('resize', () => {
 
 const buzz = (ms: number | number[]) => {
   try {
-    if (!sound.muted) navigator.vibrate?.(ms);
+    // Browsers block (and log) vibration until the user has interacted.
+    if (!sound.muted && navigator.userActivation?.hasBeenActive !== false) navigator.vibrate?.(ms);
   } catch {
     /* unsupported */
   }
@@ -228,6 +261,13 @@ function drainEvents() {
         break;
       case 'peg':
         sound.peg();
+        break;
+      case 'knock':
+        sound.knock();
+        buzz(10);
+        break;
+      case 'bumper':
+        sound.bumper();
         break;
       case 'capture':
         sound.capture(ev.cells, ev.reveal, ev.link);
@@ -335,6 +375,7 @@ function frame(now: number) {
     steps++;
   }
   if (steps >= 12) acc = 0;
+  if (mouseAim && !active && game.phase === 'playing' && !game.paused) game.aimAt(mouseAim[0], mouseAim[1]);
   renderer.render(game, acc / STEP);
   drainEvents();
   hud.update(dt);

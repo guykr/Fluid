@@ -24,14 +24,22 @@ export const SHOT_MAX_AGE = 7;
 
 // Wisps
 export const WISP_RADIUS = 13;
+// A shot that strikes a wisp shoves it aside instead of splashing.
+export const KNOCK_SPEED = 620; // launch speed of a knocked wisp
+export const KNOCK_TIME = 0.7; // seconds before it settles back to cruising speed
+
+// Obstacles
+export const BUMPER_KICK = 520; // speed a bumper flings a wisp at
+export const SPINNER_THICK = 6; // half thickness of a spinner bar
+export const WELL_CORE = 11; // solid core radius
+export const WELL_RANGE = 230; // pull radius
+export const WELL_SHOT_PULL = 80; // bend of a shot's heading (rad * units / unit travelled)
+export const WELL_WISP_PULL = 9e5; // wisp acceleration numerator
 
 // Territory reveal (seconds per cell of distance from the sealing line)
 export const REVEAL_PER_CELL = 0.0095;
 
-// Launcher
-export const LAUNCHER_Y = ARENA_H - BORDER * CELL;
-export const LAUNCHER_MIN_X = 34;
-export const LAUNCHER_MAX_X = WORLD_W - 34;
+// Launcher (it rides a rail around all four walls: see track.ts)
 export const MIN_AIM = 0.14; // radians above horizontal
 
 export type RGB = [number, number, number];
@@ -57,31 +65,47 @@ export interface LevelSpec {
   hunters: number; // wisps that chase wet ink
   eaters: number; // wisps that erode territory
   wispSpeed: number;
-  pegs: number; // total pegs, including drifters
+  pegs: number; // total round pegs, including drifters
   drifters: number; // pegs that move on slow orbits
+  bumpers: number; // springy pegs that fling wisps and pay out on hits
+  spinners: number; // rotating bars
+  wells: number; // gravity wells that bend shots and pull wisps
   powerups: number; // orbs on the board at once (0 = none this level)
   target: number; // fraction of the interior to capture
 }
 
+/**
+ * Level 1 is a single wisp on an empty board. After that, one new idea per
+ * level, friendliest first, while the pressure (wisp count, speed, target)
+ * creeps up slowly. Hostile wisp kinds only arrive once the player has had
+ * a few levels with the board-shaping tools.
+ */
 export function levelSpec(level: number): LevelSpec {
   return {
-    wisps: Math.min(1 + level, 10),
-    hunters: level >= 3 ? Math.min(Math.floor((level - 1) / 2), 3) : 0,
-    eaters: level >= 5 ? Math.min(Math.floor((level - 3) / 2), 2) : 0,
-    wispSpeed: Math.min(125 + level * 13, 280),
-    pegs: Math.min(2 + level, 10),
-    drifters: level >= 4 ? Math.min(level - 2, 5) : 0,
-    powerups: level >= 2 ? (level >= 4 ? 2 : 1) : 0,
-    target: Math.min(0.75 + (level - 1) * 0.015, 0.86),
+    wisps: Math.min(1 + Math.floor((level - 1) / 2), 9),
+    hunters: level >= 6 ? Math.min(1 + Math.floor((level - 6) / 3), 3) : 0,
+    eaters: level >= 8 ? Math.min(1 + Math.floor((level - 8) / 3), 2) : 0,
+    wispSpeed: Math.min(105 + (level - 1) * 9, 250),
+    pegs: level === 1 ? 0 : Math.min(1 + Math.floor(level / 2), 7),
+    drifters: level >= 5 ? Math.min(1 + Math.floor((level - 5) / 2), 4) : 0,
+    bumpers: level >= 4 ? Math.min(2 + Math.floor((level - 4) / 4), 3) : 0,
+    spinners: level >= 7 ? Math.min(1 + Math.floor((level - 7) / 3), 3) : 0,
+    wells: level >= 9 ? Math.min(1 + Math.floor((level - 9) / 4), 2) : 0,
+    powerups: level >= 3 ? (level >= 5 ? 2 : 1) : 0,
+    target: Math.min(0.7 + (level - 1) * 0.012, 0.85),
   };
 }
 
 /** First level each mechanic appears on, with the intro shown that level. */
 export const INTROS: Record<number, { title: string; text: string }> = {
-  2: { title: 'Power orbs', text: 'Seal an orb inside your ink to claim it' },
-  3: { title: 'Hunters', text: 'Red wisps chase your wet ink' },
-  4: { title: 'Drifters', text: 'Some pegs now move. Time your bounces' },
-  5: { title: 'Eaters', text: 'Green wisps nibble your territory away' },
+  2: { title: 'Pegs', text: 'Shots bounce off pegs. Pegs you seal in pay +150' },
+  3: { title: 'Power orbs', text: 'Seal an orb inside your ink to claim it' },
+  4: { title: 'Bumpers', text: 'Gold bumpers fling wisps away and pay +25 per hit' },
+  5: { title: 'Drifters', text: 'Some pegs now move. Time your bounces' },
+  6: { title: 'Hunters', text: 'Red wisps chase your wet ink' },
+  7: { title: 'Spinners', text: 'Rotating bars deflect shots and swat wisps' },
+  8: { title: 'Eaters', text: 'Green wisps nibble your territory away' },
+  9: { title: 'Gravity wells', text: 'Wells bend your shots and pull wisps in' },
 };
 
 export type PowerKind = 'freeze' | 'harden' | 'drop';

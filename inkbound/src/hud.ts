@@ -4,6 +4,15 @@ import type { Renderer } from './renderer';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
+const svg = (body: string, cls = '') => `<svg${cls ? ` class="${cls}"` : ''} viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
+const ICON_DROP = svg('<path d="M12 2.8c3.4 4.4 6.6 8.1 6.6 11.9a6.6 6.6 0 0 1-13.2 0c0-3.8 3.2-7.5 6.6-11.9z"/>', 'drop');
+const ICON_FREEZE = svg(
+  '<g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"/><path d="M9.5 4.5 12 7l2.5-2.5M9.5 19.5 12 17l2.5 2.5"/></g>',
+);
+const ICON_HARD = svg(
+  '<path fill="currentColor" d="M12 2.5 20 12l-8 9.5L4 12z"/><path fill="rgba(255,255,255,.45)" d="M12 2.5 16 12H8z"/>',
+);
+
 export interface HudActions {
   play(): void;
   next(): void;
@@ -36,10 +45,9 @@ export class Hud {
     $('#btn-again').addEventListener('click', actions.play);
     for (const b of Array.from(document.querySelectorAll('.btn-menu'))) b.addEventListener('click', actions.menu);
     const mute = $('#btn-mute');
-    const setMute = (m: boolean) => mute.classList.toggle('off', m);
     mute.addEventListener('click', (e) => {
       e.stopPropagation();
-      setMute(actions.mute());
+      this.setMuted(actions.mute());
     });
     $('#btn-pause').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -47,10 +55,23 @@ export class Hud {
     });
     document.body.classList.toggle('touch', this.touch);
     this.layout();
+    this.setInk(game.queue[0] ?? 3);
+  }
+
+  private inkShown = -1;
+  /** Tint the UI accents with the ink color loaded in the launcher. */
+  private setInk(idx: number) {
+    if (idx === this.inkShown || !(idx > 0)) return;
+    this.inkShown = idx;
+    const root = document.documentElement.style;
+    root.setProperty('--ink-current', cssColor(idx));
+    root.setProperty('--ink-current-rgb', cssColor(idx).slice(5, -3));
   }
 
   setMuted(m: boolean) {
-    $('#btn-mute').classList.toggle('off', m);
+    const b = $('#btn-mute');
+    b.classList.toggle('off', m);
+    b.setAttribute('aria-pressed', String(m));
   }
 
   /** Position elements that sit over the WebGL board. */
@@ -64,6 +85,11 @@ export class Hud {
     const bar = $('#hud');
     const w = Math.max(320, WORLD_W * v.scale);
     bar.style.width = Math.min(w, v.cssW - 16) + 'px';
+    const root = document.documentElement.style;
+    root.setProperty('--bx', v.offX + 'px');
+    root.setProperty('--by', v.offY + 'px');
+    root.setProperty('--bw', WORLD_W * v.scale + 'px');
+    root.setProperty('--bh', (ARENA_H + BAY_H) * v.scale + 'px');
   }
 
   private set(id: string, text: string) {
@@ -72,15 +98,31 @@ export class Hud {
     $(id).textContent = text;
   }
 
+  /** Like set(), for trusted markup built here. Returns true when it changed. */
+  private html(id: string, markup: string) {
+    if (this.lastText[id] === markup) return false;
+    this.lastText[id] = markup;
+    $(id).innerHTML = markup;
+    return true;
+  }
+
   show(name: string) {
     if (this.current === name) return;
     this.current = name;
     for (const [k, el] of Object.entries(this.panels)) el.classList.toggle('show', k === name);
     this.overlay.classList.toggle('show', name !== '');
+    this.overlay.classList.toggle('dim', name !== '' && name !== 'title');
+    // Hidden panels must not keep keyboard focus (Space would press them).
+    const focused = document.activeElement as HTMLElement | null;
+    if (focused && focused !== document.body && this.overlay.contains(focused)) focused.blur();
+    if (name !== '' && name !== 'title') {
+      const primary = this.panels[name]?.querySelector<HTMLElement>('button.big');
+      primary?.focus({ preventScroll: true });
+    }
   }
 
   levelToast(level: number, target: number) {
-    this.toast.innerHTML = `<div class="t1">LEVEL ${level}</div><div class="t2">fill ${Math.round(target * 100)}% of the void</div>`;
+    this.toast.innerHTML = `<div class="t1">Level ${level}</div><div class="t2">Fill <b>${Math.round(target * 100)}%</b> of the void</div>`;
     this.toast.classList.remove('show');
     void this.toast.offsetWidth;
     this.toast.classList.add('show');
@@ -97,6 +139,12 @@ export class Hud {
     el.style.color = color === 0 ? '#fff' : color < 0 ? '#ffd45e' : cssColor(color);
     el.style.fontSize = 22 * size * Math.max(0.7, this.renderer.view.scale) + 'px';
     this.popLayer.appendChild(el);
+    // Keep the text on the board: popups near a wall used to spill off the edge.
+    const v = this.renderer.view;
+    const half = el.offsetWidth / 2 + 4;
+    const lo = v.offX + half;
+    const hi = v.offX + WORLD_W * v.scale - half;
+    if (lo < hi) el.style.left = Math.min(hi, Math.max(lo, sx)) + 'px';
     setTimeout(() => el.remove(), 1500);
   }
 
@@ -105,7 +153,7 @@ export class Hud {
     el.innerHTML = '';
     const a = document.createElement('div');
     a.className = 'i1';
-    a.textContent = 'New · ' + title;
+    a.textContent = 'New: ' + title;
     const b = document.createElement('div');
     b.className = 'i2';
     b.textContent = text;
@@ -120,24 +168,32 @@ export class Hud {
     this.shownScore += (g.score - this.shownScore) * Math.min(1, dt * 7);
     if (Math.abs(g.score - this.shownScore) < 1) this.shownScore = g.score;
     this.set('#score', Math.round(this.shownScore).toLocaleString());
-    this.set('#best', 'BEST ' + Math.max(g.best, g.score).toLocaleString());
+    this.set('#best', 'Best ' + Math.max(g.best, g.score).toLocaleString());
     this.set('#level', String(g.level));
-    this.set('.lbl-bounce', g.bounces === 0 ? 'BOUNCES 0' : `BOUNCES ${g.bounces} · ×${1 + g.bounces * 0.5}`);
+    this.setInk(g.queue[0]);
+    this.set('#bounce-n', String(g.bounces));
+    this.set('#bounce-x', g.bounces === 0 ? '' : `×${1 + g.bounces * 0.5}`);
     const pct = g.progress();
-    this.set('#pct', Math.floor(pct * 100) + '%');
-    $('#fill').style.transform = `scaleX(${Math.min(1, pct / 1)})`;
+    const pctN = Math.floor(pct * 100);
+    const targetN = Math.round(g.spec.target * 100);
+    this.html('#pct', `${pctN}%<small> of ${targetN}</small>`);
+    const bar = $('.bar');
+    if (bar.getAttribute('aria-valuenow') !== String(pctN)) bar.setAttribute('aria-valuenow', String(pctN));
+    $('#fill').style.transform = `scaleX(${Math.min(1, pct)})`;
     $('#target').style.left = g.spec.target * 100 + '%';
     $('#hud').classList.toggle('reached', pct >= g.spec.target);
     const frz = g.freezeUntil - g.t;
-    const powers =
-      (frz > 0 ? `<span class="p-freeze">❄ ${frz.toFixed(1)}s</span>` : '') +
-      (g.hardCharges > 0 ? `<span class="p-hard">◆ ×${g.hardCharges}</span>` : '');
-    if (this.lastText['#powers'] !== powers) {
-      this.lastText['#powers'] = powers;
-      $('#powers').innerHTML = powers;
+    this.html(
+      '#powers',
+      (frz > 0 ? `<span class="p-freeze" title="Freeze">${ICON_FREEZE}${Math.ceil(frz)}s</span>` : '') +
+        (g.hardCharges > 0 ? `<span class="p-hard" title="Hard ink">${ICON_HARD}×${g.hardCharges}</span>` : ''),
+    );
+    const lives = Math.max(0, g.lives);
+    // Past three drops a row of icons crowds the bar on phones; show a count.
+    const livesMarkup = lives > 3 ? `${ICON_DROP}<span>×${lives}</span>` : ICON_DROP.repeat(lives);
+    if (this.html('#lives', livesMarkup)) {
+      $('#lives').setAttribute('aria-label', `${lives} ink drop${lives === 1 ? '' : 's'}`);
     }
-    const lives = '●'.repeat(Math.max(0, g.lives));
-    this.set('#lives', lives);
     $('#hud').classList.toggle('hidden', g.phase === 'title');
     $('#bay-labels').classList.toggle('hidden', g.phase === 'title');
 

@@ -2,12 +2,13 @@
 
 A single-player physics arcade game about sealing off the void with living ink.
 
-Fire a ribbon of ink from the launcher. It **bounces** off walls, pegs and your own
+Fire a ribbon of ink from the launcher, which slides along all four walls. It **bounces** off walls, pegs and your own
 territory like a bubble-shooter shot. When it lands, the wet ink hardens into a wall,
 and every pocket of the board that has **no wisps inside** floods with color in a
 wave that pours out from the new line. If a wisp touches the ink while it is still
-wet, the ink splashes and you lose a drop (a life). Fill the target percentage to
-clear the level.
+wet, the ink splashes and you lose a drop (a life). Strike a wisp with the tip of the
+shot, though, and it is **knocked aside**, clear of the ribbon. Fill the target
+percentage to clear the level.
 
 ## Play
 
@@ -21,14 +22,14 @@ npm test         # unit tests + a headless gameplay simulation
 
 ### Controls
 
-| Action         | Mouse / keyboard              | Touch                   |
-| -------------- | ----------------------------- | ----------------------- |
-| Aim            | move the mouse                | drag on the board       |
-| Fire           | left click                    | release                 |
-| Bounces (0–3)  | mouse wheel, `0`–`3`, `W`/`S` | tap the dots in the bay |
-| Swap ink color | right click or `Space`        | tap **NEXT**            |
-| Move launcher  | `A`/`D` or arrow keys         | drag in the bottom bay  |
-| Pause / mute   | `P` or `Esc` / `M`            | top-right buttons       |
+| Action         | Mouse / keyboard                                    | Touch                              |
+| -------------- | --------------------------------------------------- | ---------------------------------- |
+| Aim            | move the mouse                                      | drag on the board                  |
+| Fire           | left click                                          | release                            |
+| Bounces (0–3)  | mouse wheel, `0`–`3`, `W`/`S`                       | tap the dots in the bay            |
+| Swap ink color | right click or `Space`                              | tap **NEXT**                       |
+| Move launcher  | drag it, click off the board, `A`/`D` or arrow keys | drag it, or drag in the bottom bay |
+| Pause / mute   | `P` or `Esc` / `M`                                  | top-right buttons                  |
 
 ### Scoring
 
@@ -36,22 +37,30 @@ npm test         # unit tests + a headless gameplay simulation
 - Sealing several pockets at once adds **+25% per extra pocket**.
 - **Color link ×1.5**: the new pocket touches existing territory of the same color
   (swap colors to set these up).
-- Pegs swallowed by your territory pop for a bonus.
+- Pegs swallowed by your territory pop for a bonus (+150); spinners and wells pay +200.
+- Each shot that strikes a bumper pays +25.
 - Level clear bonus: remaining drops, level number, and few shots used.
 
-Each level adds a wisp, a peg and a little speed, and raises the fill target.
+Level 1 is a single wisp on an empty board with a 70% target. Every other level adds a
+wisp, and wisp speed and the fill target rise a little each level. The hostile wisps
+(hunters, eaters) only arrive from level 6, once you have had a few levels with the
+friendlier tools.
 
 ### New mechanics, one per level
 
 | Level | Mechanic                  | What it does                                                                                                                                                                                            |
 | ----- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2     | **Power orbs**            | Drifting orbs that you claim by sealing them inside your ink (or shooting a trail over them). The power fires when the color wave reaches the orb. Orbs in a pocket that holds a wisp can't be claimed. |
-|       | ❄ Freeze                  | Wisps and drifting pegs slow to 30% for 6 s (stacks).                                                                                                                                                   |
-|       | ◆ Hard ink                | Your next shot's wet ink can't be splashed: wisps bounce off it, and the shot passes through them. Up to 3 charges.                                                                                     |
+| 2     | **Pegs**                  | Static pegs that shots bounce off without using up a bounce. Sealing one inside your territory pops it for +150.                                                                                        |
+| 3     | **Power orbs**            | Drifting orbs that you claim by sealing them inside your ink (or shooting a trail over them). The power fires when the color wave reaches the orb. Orbs in a pocket that holds a wisp can't be claimed. |
+|       | ❄ Freeze                  | Wisps, drifting pegs and spinners slow to 30% for 6 s (stacks).                                                                                                                                         |
+|       | ◆ Hard ink                | Your next shot's wet ink can't be splashed: wisps bounce off it, and the shot knocks them harder. Up to 3 charges.                                                                                      |
 |       | ● Drop                    | +1 life.                                                                                                                                                                                                |
-| 3     | **Hunters** (red)         | While a shot is in flight they steer toward the nearest wet ink. They turn at a limited rate and get a 30% speed boost.                                                                                 |
-| 4     | **Drifters** (lilac pegs) | Pegs on slow elliptical orbits, shown by a dotted path. One that wanders into your territory is swallowed for points.                                                                                   |
-| 5     | **Eaters** (green)        | Each time one bounces off your territory it bites a chunk back into open space (never the border).                                                                                                      |
+| 4     | **Bumpers** (gold)        | Springy pegs. A wisp that touches one is flung away, and every shot that strikes one scores +25.                                                                                                        |
+| 5     | **Drifters** (lilac pegs) | Pegs on slow elliptical orbits, shown by a dotted path. One that wanders into your territory is swallowed for points.                                                                                   |
+| 6     | **Hunters** (red)         | While a shot is in flight they steer toward the nearest wet ink. They turn at a limited rate and get a 30% speed boost. A knocked hunter is dazed for a moment.                                         |
+| 7     | **Spinners** (teal bars)  | Bars rotating about their centre. Shots bounce off them (the aim guide shows where), and they swat wisps along.                                                                                         |
+| 8     | **Eaters** (green)        | Each time one bounces off your territory it bites a chunk back into open space (never the border).                                                                                                      |
+| 9     | **Gravity wells**         | Swirling vortices that curve any shot passing nearby (the aim guide curves too) and pull wisps in. The black core is solid.                                                                             |
 
 Each mechanic gets an intro card the first time it appears.
 
@@ -114,14 +123,17 @@ connected to the same Wi-Fi.
 The brief was 60 fps, organic, physically smooth motion, so the game is written
 directly against the GPU with no engine:
 
-- **TypeScript + Vite**: tiny bundle (about 22 KB gzipped), instant dev reloads.
+- **TypeScript + Vite**: tiny bundle (about 26 KB gzipped), instant dev reloads.
+- **Fredoka** (variable, Latin subset, self-hosted via `@fontsource-variable/fredoka`): the
+  rounded UI face. Its width axis stretches the wordmark and keeps small labels compact.
+  The Artifact build inlines it as a data URI.
 - **Raw WebGL2**: everything is drawn in about 5 draw calls per frame.
   - **Territory** is a 120×180 grid uploaded as two small textures each frame. A
     fragment shader blurs the field, warps it with animated noise and thresholds
     it. That gives soft, wobbling gel edges with lighting from the field
     gradient, marbled interiors and a glowing wet-ink layer, instead of
     blocky cells.
-  - **Sprites** (wisps, pegs, droplets, sparks, aim guide) are one instanced draw
+  - **Sprites** (wisps, pegs, spinners, wells, the launcher, droplets, sparks, aim guide) are one instanced draw
     of signed-distance-field shapes with squash and stretch.
   - **HDR bloom** (half-float targets, two-level blur), ACES tone mapping,
     vignette and grain.
@@ -145,7 +157,8 @@ directly against the GPU with no engine:
 src/
   config.ts     constants, palette, level progression
   grid.ts       territory grid: wet ink, sealing, flood-fill capture, reveal timing
-  game.ts       rules, shot/wisp/peg physics, level flow, attract-mode demo
+  game.ts       rules, shot/wisp/obstacle physics, knockback, level flow, attract-mode demo
+  track.ts      the launcher's rail around all four walls (rounded corners)
   particles.ts  struct-of-arrays particle pool
   renderer.ts   WebGL2 pipeline, sprite batching, bloom, view fitting
   shaders.ts    GLSL: background, territory, SDF sprites, bloom, composite
@@ -156,5 +169,7 @@ src/
 tests/
   grid.test.ts  capture and flood-fill correctness
   sim.test.ts   thousands of random shots with physical invariants checked
-  depth.test.ts power orbs, hard ink, hunters, eaters, drifters, late-level sim
+  track.test.ts the rail, aiming from any wall, firing from sides and corners
+  depth.test.ts power orbs, hard ink, knockback, hunters, eaters, drifters,
+                bumpers, spinners, wells, late-level sim
 ```
