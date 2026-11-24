@@ -157,6 +157,8 @@ export class Renderer {
   private rippleData = new Float32Array(32);
   private wispData = new Float32Array(30);
   private charge = 0; // launcher channel fill, 0..1
+  /** 0 = the drop at rest (tip along the wall normal), 1 = aiming (tip along the aim). */
+  private aimPose = 0;
   // turret body motion: an underdamped lean that wobbles when it starts or
   // stops sliding, and a stiffer squash that a shot or a jolt pumps
   private motionT = 0;
@@ -1175,13 +1177,21 @@ export class Renderer {
     // tilt: the lean becomes a slosh of its mass instead)
     const tx = -L.ny;
     const ty = L.nx;
-    const dx = Math.cos(L.angle);
-    const dy = Math.sin(L.angle);
     const rec = clamp(L.recoil * 0.6, -9, 4);
     const ready = game.canFire();
     const dtR = clamp(t - this.lastT, 0, 0.1);
     this.lastT = t;
-    this.charge = ready ? Math.min(1, this.charge + dtR * 3.2) : 0;
+    // the drop only gathers itself to aim while the guide is up; otherwise it
+    // relaxes back to rest, its tip settling along the wall normal
+    const aiming = ready && this.aimGuide;
+    this.aimPose += ((aiming ? 1 : 0) - this.aimPose) * (1 - Math.exp(-dtR * (aiming ? 12 : 7)));
+    this.charge = !ready ? 0 : aiming ? Math.min(1, this.charge + dtR * 3.2) : Math.max(0, this.charge - dtR * 2.5);
+    const an = Math.atan2(L.ny, L.nx);
+    const rel = Math.atan2(Math.sin(L.angle - an), Math.cos(L.angle - an));
+    const pose = this.aimPose * this.aimPose * (3 - 2 * this.aimPose);
+    const shown = an + rel * pose;
+    const dx = Math.cos(shown);
+    const dy = Math.sin(shown);
     const charge = this.charge;
     const hard = game.hardCharges > 0 && game.phase === 'playing';
     const ink = hard ? GOLD : cur;
@@ -1240,8 +1250,9 @@ export class Renderer {
     // muzzle flash
     if (fired >= 0 && fired < 0.18) {
       const f = 1 - fired / 0.18;
-      const mx = lx + dx * tipD;
-      const my = ly + dy * tipD;
+      // the flash sits on the real aim, whatever pose the drop has eased to
+      const mx = lx + Math.cos(L.angle) * tipD;
+      const my = ly + Math.sin(L.angle) * tipD;
       this.glow(mx, my, 30 + 26 * (1 - f), cur, 0.5 * f);
       this.push(mx, my, 8 + 26 * (1 - f), K_RING, cur[0] * 1.5, cur[1] * 1.5, cur[2] * 1.5, f, 1, 0, 0, 1, 0.12);
     }

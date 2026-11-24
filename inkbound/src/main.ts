@@ -510,7 +510,8 @@ function frame(now: number) {
     if (aimPos && active?.mode === 'aim') game.aimAt(aimPos[0], aimPos[1]);
     else if (mouseAim && !active) game.aimAt(mouseAim[0], mouseAim[1]);
   }
-  renderer.aimGuide = mouseInBoard || active?.mode === 'aim' || active?.mode === 'move';
+  // a tapped shot waiting out the double-tap window keeps the guide (and the drop's aim) up
+  renderer.aimGuide = mouseInBoard || active?.mode === 'aim' || active?.mode === 'move' || taps.pending !== null;
   renderer.render(game, acc / STEP);
   drainEvents();
   hud.update(dt);
