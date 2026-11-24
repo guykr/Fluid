@@ -68,4 +68,36 @@ describe('SecondaryTouches (a second finger while one holds to aim)', () => {
     s.down(2, 200, 700, true);
     expect(s.up(2, 0, 200, 700, 0, 0)).toBe('bay');
   });
+
+  it('after a double tap moves the launcher, further taps in the same hold fire', () => {
+    const s = new SecondaryTouches();
+    s.down(2, 200, 200, false);
+    s.up(2, 0, 200, 200, 50, 60);
+    s.down(3, 205, 202, false);
+    expect(s.up(3, 150, 205, 202, 50, 60)).toBe('double');
+    // a quick third tap right on top of the double is a shot, not another move
+    s.down(4, 205, 202, false);
+    expect(s.up(4, 250, 205, 202, 50, 60)).toBe('fire');
+    s.down(5, 400, 300, false);
+    expect(s.up(5, 2000, 400, 300, 0, 0)).toBe('fire');
+    // dragged fingers and bay taps keep their meaning
+    s.down(6, 200, 200, false);
+    s.move(6, 260, 200);
+    expect(s.up(6, 2100, 260, 200, 0, 0)).toBe('none');
+    s.down(7, 200, 700, true);
+    expect(s.up(7, 2200, 200, 700, 0, 0)).toBe('bay');
+  });
+
+  it('a new hold starts unarmed', () => {
+    const s = new SecondaryTouches();
+    s.down(2, 200, 200, false);
+    s.up(2, 0, 200, 200, 0, 0);
+    s.down(3, 200, 200, false);
+    s.up(3, 100, 200, 200, 0, 0);
+    s.endHold();
+    s.down(4, 200, 200, false);
+    expect(s.up(4, 3000, 200, 200, 0, 0)).toBe('none');
+    s.down(5, 200, 200, false);
+    expect(s.up(5, 3100, 200, 200, 0, 0)).toBe('double');
+  });
 });

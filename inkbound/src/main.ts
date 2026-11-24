@@ -120,6 +120,8 @@ interface Touchy {
   startX: number;
   startY: number;
   moved: boolean;
+  /** An aiming hold where a second finger's tap already fired: lifting it doesn't fire again. */
+  triggered?: boolean;
 }
 let active: Touchy | null = null;
 /** Where the aiming finger is (world units): re-aimed every frame so it tracks while the launcher slides. */
@@ -142,6 +144,8 @@ function boardTap(e: PointerEvent, wx: number, wy: number) {
 }
 /** Last mouse position over the board, so the aim keeps tracking it while the launcher slides. */
 let mouseAim: [number, number] | null = null;
+/** The mouse is over the board: the aim guide shows only then (or while a finger is down). */
+let mouseInBoard = false;
 
 /** How close (world units) a press must be to the turret to grab it. */
 const GRAB_R = 64;
@@ -227,6 +231,7 @@ canvas.addEventListener('pointerdown', (e) => {
   }
   // touch / pen: aim while held, fire on release
   active = { ...start, mode: 'aim' };
+  secondary.endHold();
   aimPos = [wx, wy];
   game.aimAt(wx, wy);
 });
@@ -246,6 +251,7 @@ canvas.addEventListener('pointermove', (e) => {
     return;
   }
   if (e.pointerType !== 'mouse') return;
+  mouseInBoard = inBoard(wx, wy);
   const playing = game.phase === 'playing' && !game.paused;
   const grab = playing && (nearTurret(wx, wy) || (!inBoard(wx, wy) && !inBay(wy)));
   setCursor(grab ? 'grab' : 'crosshair');
@@ -255,6 +261,7 @@ canvas.addEventListener('pointermove', (e) => {
 
 canvas.addEventListener('pointerleave', () => {
   mouseAim = null;
+  mouseInBoard = false;
 });
 
 function endPointer(e: PointerEvent, cancelled: boolean) {
@@ -268,12 +275,19 @@ function endPointer(e: PointerEvent, cancelled: boolean) {
     // no moveEndedAt here: the aiming finger's release must still fire
     if (r === 'double') game.moveLauncherToward(wx, wy);
     else if (r === 'bay') bayTap(wx);
+    else if (r === 'fire' && active?.mode === 'aim' && game.canFire()) {
+      // a trigger tap: shoot along the held aim, and the aiming finger keeps aiming
+      if (aimPos) game.aimAt(aimPos[0], aimPos[1]);
+      game.fire();
+      active.triggered = true;
+    }
     return;
   }
   if (!active || active.id !== e.pointerId) return;
   const a = active;
   active = null;
   aimPos = null;
+  if (a.mode === 'aim') secondary.endHold();
   if (a.mode === 'move') {
     setCursor('grab');
     moveEndedAt = performance.now();
@@ -282,7 +296,7 @@ function endPointer(e: PointerEvent, cancelled: boolean) {
   const [wx, wy] = renderer.screenToWorld(e.clientX, e.clientY);
   if (a.mode === 'bay') {
     if (!a.moved && !bayTap(wx)) game.moveLauncherToward(wx, wy);
-  } else if (a.mode === 'aim' && !inBay(wy)) {
+  } else if (a.mode === 'aim' && !inBay(wy) && !a.triggered) {
     game.aimAt(wx, wy);
     // a drag-to-aim fires at once; a still tap waits to see if it is a double tap
     if (a.moved) game.fire();
@@ -496,6 +510,7 @@ function frame(now: number) {
     if (aimPos && active?.mode === 'aim') game.aimAt(aimPos[0], aimPos[1]);
     else if (mouseAim && !active) game.aimAt(mouseAim[0], mouseAim[1]);
   }
+  renderer.aimGuide = mouseInBoard || active?.mode === 'aim' || active?.mode === 'move';
   renderer.render(game, acc / STEP);
   drainEvents();
   hud.update(dt);

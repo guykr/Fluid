@@ -157,15 +157,23 @@ vec3 fld(vec2 c){
   return s;
 }
 
+// Average ink colour around c, counting only cells that have ink. (The colour
+// texture's alpha holds each cell's paint layer, not a coverage weight, so it
+// can't be used to normalise: a fresh stroke's small layer number would blow
+// the colour up far past white.)
 vec3 paint(vec2 c){
-  vec2 uv = c / uGrid;
-  vec2 t = 1.4 / uGrid;
-  vec4 s = texture(uColor, uv) * 2.0;
-  s += texture(uColor, uv + vec2( t.x,  t.y));
-  s += texture(uColor, uv + vec2(-t.x,  t.y));
-  s += texture(uColor, uv + vec2( t.x, -t.y));
-  s += texture(uColor, uv + vec2(-t.x, -t.y));
-  return s.rgb / max(s.a, 1e-3);
+  ivec2 hi = ivec2(uGrid) - 1;
+  vec3 acc = vec3(0.0);
+  float wsum = 0.0;
+  for (int i = 0; i < 5; i++) {
+    vec2 o = i == 0 ? vec2(0.0) : vec2(i == 1 || i == 2 ? 1.4 : -1.4, i == 1 || i == 3 ? 1.4 : -1.4);
+    float w = i == 0 ? 2.0 : 1.0;
+    vec4 s = texelFetch(uColor, clamp(ivec2(floor(c + o)), ivec2(0), hi), 0);
+    float has = step(0.5 / 255.0, s.a);
+    acc += s.rgb * has * w;
+    wsum += has * w;
+  }
+  return wsum > 0.0 ? acc / wsum : vec3(0.0);
 }
 
 /**
@@ -293,10 +301,11 @@ void main(){
   vec3 nw = normalize(vec3(-gW * 3.2, 1.0));
   float spw = pow(max(dot(reflect(-L, nw), vec3(0.0, 0.0, 1.0)), 0.0), 16.0);
   float shimmer = 0.85 + 0.3 * noise(c * 0.6 + uTime * 4.0);
-  vec3 wc = base * 1.55 * shimmer + vec3(spw) * 1.3 + 0.12;
+  // a touch softer than it was, so a flying ribbon reads as glowing ink rather than a beam
+  vec3 wc = base * 1.15 * shimmer + vec3(spw) * 0.7 + 0.06;
   // hardened ink: a moving band of gold across the ribbon
   float band = 0.5 + 0.5 * sin(c.x * 0.35 + c.y * 0.35 - uTime * 9.0);
-  wc = mix(wc, vec3(1.25, 1.0, 0.45) * (0.8 + 0.5 * band) + vec3(spw), uHard * 0.55);
+  wc = mix(wc, vec3(1.0, 0.8, 0.36) * (0.8 + 0.5 * band) + vec3(spw) * 0.5, uHard * 0.55);
   // paper: wet ink is just denser, glossy-dark ink (no white highlights, which would read as blots)
   if (uLight > 0.5) {
     wc = mix(base * 1.35 * (0.95 + 0.1 * shimmer), vec3(1.0, 0.8, 0.3) * (0.8 + 0.5 * band), uHard * 0.45);
@@ -311,7 +320,7 @@ void main(){
   }
   outc.rgb = mix(outc.rgb, wc, mW);
   outc.a = max(outc.a, mW);
-  float wHalo = uLight > 0.5 ? smoothstep(0.25, thr, F.g) * (1.0 - mW) * 0.3 : smoothstep(0.0, thr, F.g) * (1.0 - mW) * 0.9;
+  float wHalo = uLight > 0.5 ? smoothstep(0.25, thr, F.g) * (1.0 - mW) * 0.3 : smoothstep(0.0, thr, F.g) * (1.0 - mW) * 0.5;
   outc.rgb += base * wHalo;
 
   // --- bouncy walls: a coil spring drawn along the inside of the border,

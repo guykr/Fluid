@@ -51,12 +51,16 @@ const STILL_PX = 8;
 
 /**
  * Extra fingers that land while another finger is holding to aim. They never
- * aim or fire: a still tap only counts toward a double tap (which moves the
- * launcher), and one in the bay can still press the bay buttons.
+ * aim: a still tap first only counts toward a double tap (which moves the
+ * launcher). Once a double tap has moved it, every further still tap during
+ * the same hold is a trigger: it fires along the held aim. A still tap in the
+ * bay always presses the bay buttons.
  */
 export class SecondaryTouches {
   private touches = new Map<number, { sx: number; sy: number; moved: boolean; bay: boolean }>();
   private gate = new TapGate(); // due() is never called: a lone secondary tap does nothing
+  /** A double tap moved the launcher during this hold: further taps fire. */
+  private armed = false;
 
   has(id: number) {
     return this.touches.has(id);
@@ -73,14 +77,24 @@ export class SecondaryTouches {
 
   /**
    * The finger lifted. 'double' = second still board tap of a double tap,
-   * 'bay' = a still tap in the bay, 'none' = nothing to do.
+   * 'fire' = a still board tap after that double, 'bay' = a still tap in the
+   * bay, 'none' = nothing to do.
    */
-  up(id: number, t: number, sx: number, sy: number, wx: number, wy: number): 'double' | 'bay' | 'none' {
+  up(id: number, t: number, sx: number, sy: number, wx: number, wy: number): 'double' | 'fire' | 'bay' | 'none' {
     const s = this.touches.get(id);
     this.touches.delete(id);
     if (!s || s.moved) return 'none';
     if (s.bay) return 'bay';
-    return this.gate.tap({ t, sx, sy, wx, wy }) === 'double' ? 'double' : 'none';
+    if (this.armed) return 'fire';
+    if (this.gate.tap({ t, sx, sy, wx, wy }) !== 'double') return 'none';
+    this.armed = true;
+    return 'double';
+  }
+
+  /** The aiming finger lifted (or a new hold began): the next tap is a first tap again. */
+  endHold() {
+    this.armed = false;
+    this.gate.cancel();
   }
 
   cancel(id: number) {
@@ -89,6 +103,6 @@ export class SecondaryTouches {
 
   clear() {
     this.touches.clear();
-    this.gate.cancel();
+    this.endHold();
   }
 }

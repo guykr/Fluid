@@ -140,6 +140,13 @@ export class Renderer {
   private aimMarks: number[] = [];
   /** Aim angle the guide is drawn at: eases after the real one, like a brush catching up. */
   private aimShown = NaN;
+  /**
+   * Whether the aim guide should show: set by the input layer while a finger
+   * is down or the mouse is over the board. aimFade eases it in and out.
+   */
+  aimGuide = true;
+  private aimFade = 0;
+  private aimFadeT = 0;
   private aimT = 0;
   /** Where the guide's landing blot sits, and when it last re-formed. */
   private blotX = 0;
@@ -842,7 +849,12 @@ export class Renderer {
     const playing = game.phase === 'playing' || game.phase === 'title';
 
     // ---- aiming guide
-    if (playing && !game.shot && !game.wipe && game.phase === 'playing') {
+    const fdt = clamp(t - this.aimFadeT, 0, 0.1);
+    this.aimFadeT = t;
+    const want = this.aimGuide && playing && !game.shot && !game.wipe && game.phase === 'playing';
+    this.aimFade = want ? Math.min(1, this.aimFade + fdt / 0.12) : Math.max(0, this.aimFade - fdt / 0.2);
+    if (this.aimFade > 0 && playing && !game.shot && !game.wipe && game.phase === 'playing') {
+      const from = this.count;
       this.predictEased(game, t);
       const pts = this.aimPts;
       // power orbs on the path: the shot will collect them, so ring them
@@ -858,7 +870,12 @@ export class Renderer {
       }
       this.drawAimTrail(pts, cur, t);
       this.drawAimMarks(this.aimMarks, cur, t);
+      if (this.aimFade < 1) {
+        const k = this.aimFade * this.aimFade * (3 - 2 * this.aimFade);
+        for (let i = from; i < this.count; i++) this.inst[i * FLOATS + 7] *= k;
+      }
     } else {
+      this.aimFade = 0;
       this.aimShown = NaN; // next time the guide appears it starts on the real aim
     }
 
@@ -1097,7 +1114,7 @@ export class Renderer {
       this.glow(x, y, s * 1.5, tint, 0.08 + w.hot * 0.5 + sealed * 0.6);
       // the shot as aimed would pop this wisp: lock on with a bolder, quicker
       // ring and four ticks that close in and turn, so it reads as "fire now"
-      if (game.popPreview.includes(w) && b >= 1) {
+      if (game.popPreview.includes(w) && b >= 1 && this.aimFade > 0.5) {
         const p = 0.5 + 0.5 * Math.sin(t * 9 + w.seed);
         const R = w.r * (2.05 + 0.18 * p);
         this.push(x, y, R, K_RING, core[0] * 1.6, core[1] * 1.6, core[2] * 1.6, 0.95, 1, 0, 0, 1, 0.3);
@@ -1139,7 +1156,7 @@ export class Renderer {
       const x = sh.px + (sh.x - sh.px) * alpha;
       const y = sh.py + (sh.y - sh.py) * alpha;
       const c = PALETTE[sh.color];
-      this.glow(x, y, 46, c, 0.75);
+      this.glow(x, y, 26, c, 0.4);
       if (sh.hard) {
         this.glow(x, y, 60, GOLD, 0.6);
         this.push(x, y, SHOT_RADIUS * 1.9, K_RING, 1.3, 1.05, 0.5, 0.9, 1, 0, 0, 1, 0.18);
@@ -1225,7 +1242,7 @@ export class Renderer {
       const f = 1 - fired / 0.18;
       const mx = lx + dx * tipD;
       const my = ly + dy * tipD;
-      this.glow(mx, my, 50 + 40 * (1 - f), cur, 0.9 * f);
+      this.glow(mx, my, 30 + 26 * (1 - f), cur, 0.5 * f);
       this.push(mx, my, 8 + 26 * (1 - f), K_RING, cur[0] * 1.5, cur[1] * 1.5, cur[2] * 1.5, f, 1, 0, 0, 1, 0.12);
     }
 
