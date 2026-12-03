@@ -16,7 +16,7 @@ describe('launcher rail', () => {
         [q.y, ey],
         [q.nx, enx],
         [q.ny, eny],
-      ])
+      ] as const)
         expect(a).toBeCloseTo(b, 6);
     };
     at(300, ARENA_H, 300, ARENA_H - IN, 0, -1);
@@ -52,7 +52,7 @@ describe('launcher on any wall', () => {
     g.setupLevel(1, false);
     g.phase = 'playing' as Game['phase'];
     g.wisps.length = 1;
-    Object.assign(g.wisps[0], { x: 500, y: 150, px: 500, py: 150, vx: 0, vy: 0, speed: 0, born: 0, color: 0 });
+    Object.assign(g.wisps[0]!, { x: 500, y: 150, px: 500, py: 150, vx: 0, vy: 0, speed: 0, born: 0, color: 0 });
     return g;
   }
 
@@ -64,7 +64,7 @@ describe('launcher on any wall', () => {
       [300, 0],
       [300, ARENA_H],
       [0, 0],
-    ]) {
+    ] as const) {
       g.placeLauncher(x, y);
       const L = g.launcher;
       for (let k = 0; k < 40; k++) {

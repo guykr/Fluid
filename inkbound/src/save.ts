@@ -1,3 +1,5 @@
+import { DAILY_LEVELS, MAX_HARD_CHARGES, MAX_LIVES } from './config';
+
 /**
  * Everything Inkbound remembers, under one versioned localStorage key:
  * the run in progress (saved at each level start), records, and settings.
@@ -24,14 +26,23 @@ export interface RunSave {
   bestBefore?: number;
 }
 
+export interface DailyRecord {
+  date: string;
+  score: number;
+  cleared: number;
+  lives: number;
+}
+
 export interface Records {
   best: number; // best score
   bestLevel: number; // furthest level reached
+  daily?: DailyRecord;
 }
 
 export interface Settings {
   theme: SavedTheme | null; // null = follow the system
   muted: boolean;
+  colorblind: boolean;
 }
 
 export interface SaveData {
@@ -45,13 +56,14 @@ export interface SaveData {
 export type KeyValueStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 export function defaults(): SaveData {
-  return { v: 1, run: null, records: { best: 0, bestLevel: 0 }, settings: { theme: null, muted: false } };
+  return { v: 1, run: null, records: { best: 0, bestLevel: 0 }, settings: { theme: null, muted: false, colorblind: false } };
 }
 
 /** localStorage, or null when the browser refuses access to it. */
 export function browserStorage(): KeyValueStore | null {
+  if (typeof window === 'undefined') return null;
   try {
-    const s = globalThis.localStorage;
+    const s = window.localStorage;
     if (!s) return null;
     const probe = '__inkbound_probe__';
     s.setItem(probe, '1');
@@ -64,13 +76,30 @@ export function browserStorage(): KeyValueStore | null {
 
 const isInt = (v: unknown, min: number, max: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
 
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidDateKey(v: unknown): v is string {
+  if (typeof v !== 'string' || !DATE_KEY_RE.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+}
+
 function validRun(r: unknown): RunSave | null {
   if (!r || typeof r !== 'object') return null;
   const o = r as Record<string, unknown>;
-  if (!isInt(o.level, 1, 999) || !isInt(o.score, 0, 1e12) || !isInt(o.lives, 1, 6) || !isInt(o.hardCharges, 0, 3)) return null;
+  if (!isInt(o.level, 1, 999) || !isInt(o.score, 0, 1e12) || !isInt(o.lives, 1, MAX_LIVES) || !isInt(o.hardCharges, 0, MAX_HARD_CHARGES))
+    return null;
   const run: RunSave = { level: o.level, score: o.score, lives: o.lives, hardCharges: o.hardCharges };
   if (isInt(o.bestBefore, 0, 1e12)) run.bestBefore = o.bestBefore;
   return run;
+}
+
+function validDaily(r: unknown): DailyRecord | undefined {
+  if (!r || typeof r !== 'object') return undefined;
+  const o = r as Record<string, unknown>;
+  if (!isValidDateKey(o.date) || !isInt(o.score, 0, 1e12) || !isInt(o.cleared, 0, DAILY_LEVELS) || !isInt(o.lives, 0, MAX_LIVES))
+    return undefined;
+  return { date: o.date, score: o.score, cleared: o.cleared, lives: o.lives };
 }
 
 /** Coerce parsed JSON into SaveData, keeping every field that's valid. */
@@ -82,9 +111,12 @@ export function sanitize(raw: unknown): SaveData {
   const rec = (o.records ?? {}) as Record<string, unknown>;
   if (isInt(rec.best, 0, 1e12)) d.records.best = rec.best;
   if (isInt(rec.bestLevel, 0, 999)) d.records.bestLevel = rec.bestLevel;
+  const daily = validDaily(rec.daily);
+  if (daily) d.records.daily = daily;
   const set = (o.settings ?? {}) as Record<string, unknown>;
   if (set.theme === 'light' || set.theme === 'dark') d.settings.theme = set.theme;
   if (typeof set.muted === 'boolean') d.settings.muted = set.muted;
+  if (typeof set.colorblind === 'boolean') d.settings.colorblind = set.colorblind;
   // a run's progress is always on record (older saves may predate banking)
   if (d.run) {
     d.records.bestLevel = Math.max(d.records.bestLevel, d.run.level);
@@ -178,6 +210,25 @@ export class SaveStore {
     return true;
   }
 
+  /** Record a Daily Ink result: keeps the highest score for the same date, or replaces an older date. */
+  recordDaily(rec: DailyRecord): boolean {
+    const next = validDaily({
+      date: rec.date,
+      score: Math.floor(rec.score),
+      cleared: Math.floor(rec.cleared),
+      lives: Math.floor(rec.lives),
+    });
+    if (!next) return false;
+    const cur = this.data.records.daily;
+    if (cur) {
+      if (next.date < cur.date) return false;
+      if (next.date === cur.date && next.score <= cur.score) return false;
+    }
+    this.data.records.daily = next;
+    this.write();
+    return true;
+  }
+
   setTheme(theme: SavedTheme | null) {
     this.data.settings.theme = theme;
     this.write();
@@ -185,6 +236,11 @@ export class SaveStore {
 
   setMuted(muted: boolean) {
     this.data.settings.muted = muted;
+    this.write();
+  }
+
+  setColorblind(on: boolean) {
+    this.data.settings.colorblind = on;
     this.write();
   }
 

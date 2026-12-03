@@ -1,0 +1,19 @@
+{
+  "name": "Inkbound",
+  "short_name": "Inkbound",
+  "description": "Fire bouncing ribbons of living ink to seal off the void.",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#05060c",
+  "theme_color": "#05060c",
+  "start_url": "./",
+  "scope": "./",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

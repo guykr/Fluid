@@ -1,9 +1,4 @@
 export const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
-export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-export const smoothstep = (a: number, b: number, v: number) => {
-  const t = clamp((v - a) / (b - a), 0, 1);
-  return t * t * (3 - 2 * t);
-};
 
 /** Small deterministic PRNG (mulberry32) so levels can be reproduced. */
 export function rng(seed: number) {
@@ -18,3 +13,17 @@ export function rng(seed: number) {
 }
 
 export const rand = (a: number, b: number) => a + Math.random() * (b - a);
+
+export const randRange = (a: number, b: number, randFn: () => number = Math.random): number => a + randFn() * (b - a);
+
+/** Unbiased Fisher-Yates shuffle returning a new array without mutating the input. */
+export function shuffle<T>(arr: readonly T[], randFn: () => number = Math.random): T[] {
+  const out = arr.slice();
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(randFn() * (i + 1));
+    const tmp = out[i]!;
+    out[i] = out[j]!;
+    out[j] = tmp;
+  }
+  return out;
+}

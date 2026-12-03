@@ -2,17 +2,23 @@ import './style.css';
 import { ARENA_H, STEP, WORLD_W, currentTheme, setPaletteTheme, type Theme } from './config';
 import { Sound } from './audio';
 import { DebugOverlay } from './debug';
-import { Game } from './game';
+import { Game, KEY_RAMP, KEY_SPEED_MAX, KEY_SPEED_MIN } from './game';
 import { Hud } from './hud';
 import { Renderer, SWAP_HALF_W } from './renderer';
 import { SaveStore } from './save';
 import { SecondaryTouches, TapGate } from './taps';
 
-// ------------------------------------------------------------------ theme
+// ------------------------------------------------------------------ query & theme
+
+const params = new URLSearchParams(location.search);
+const rawSeed = params.get('seed');
+const parsedSeed = rawSeed !== null && /^-?\d+$/.test(rawSeed.trim()) ? Number.parseInt(rawSeed.trim(), 10) : NaN;
+const urlSeed = Number.isSafeInteger(parsedSeed) ? parsedSeed >>> 0 || 1 : undefined;
 
 // one save for the run, records and settings (see save.ts)
 const save = new SaveStore();
 const lightQuery = window.matchMedia('(prefers-color-scheme: light)');
+const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
 const systemTheme = (): Theme => (lightQuery.matches ? 'light' : 'dark');
 const savedTheme = (): Theme | null => save.data.settings.theme;
 function applyTheme(t: Theme) {
@@ -31,9 +37,19 @@ try {
   (document.getElementById('nogl') as HTMLElement).hidden = false;
   throw err;
 }
+renderer.setReducedMotion(motionQuery.matches);
+motionQuery.addEventListener('change', (e) => {
+  renderer.setReducedMotion(e.matches);
+});
 
-const game = new Game(save);
+const game = new Game(save, urlSeed);
 const sound = new Sound(save.data.settings.muted);
+let audioUnlocked = false;
+function unlockAudio() {
+  audioUnlocked = true;
+  sound.unlock();
+}
+
 /** Toggle sound and remember it. */
 function toggleMute() {
   const m = sound.toggleMute();
@@ -41,15 +57,83 @@ function toggleMute() {
   return m;
 }
 
+function setTheme(t: Theme) {
+  applyTheme(t);
+  hud.setTheme(t === 'light');
+  save.setTheme(t);
+}
+
+function toggleTheme() {
+  setTheme(currentTheme() === 'light' ? 'dark' : 'light');
+}
+
+function setColorblind(on: boolean) {
+  save.setColorblind(on);
+  hud.setColorblind(on);
+  return on;
+}
+
+function toggleColorblind() {
+  return setColorblind(!save.data.settings.colorblind);
+}
+
+function savePainting() {
+  void renderer.capturePainting(game).then((blob) => {
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `inkbound-level-${game.level}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+}
+
+async function shareDaily(): Promise<boolean> {
+  const text = game.dailyShareText();
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      hud.announce('Daily result copied to clipboard.');
+      return true;
+    }
+  } catch {
+    /* fall through to legacy textarea copy */
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    if (ok) hud.announce('Daily result copied to clipboard.');
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 const hud = new Hud(game, renderer, {
   play: () => {
-    sound.unlock();
+    unlockAudio();
     sound.start();
     game.paused = false;
     game.startGame();
   },
+  daily: () => {
+    unlockAudio();
+    sound.start();
+    game.paused = false;
+    game.startDaily();
+  },
   continue: () => {
-    sound.unlock();
+    unlockAudio();
     sound.start();
     game.paused = false;
     game.continueRun();
@@ -59,7 +143,7 @@ const hud = new Hud(game, renderer, {
     resetProgress();
   },
   next: () => {
-    sound.unlock();
+    unlockAudio();
     sound.click();
     game.nextLevel();
   },
@@ -75,22 +159,20 @@ const hud = new Hud(game, renderer, {
   mute: () => toggleMute(),
   pause: () => togglePause(),
   theme: () => toggleTheme(),
+  colorblind: () => toggleColorblind(),
+  savePainting: () => savePainting(),
+  shareDaily: () => shareDaily(),
 });
 hud.setMuted(sound.muted);
 hud.setTheme(currentTheme() === 'light');
-
-function toggleTheme() {
-  const t: Theme = currentTheme() === 'light' ? 'dark' : 'light';
-  applyTheme(t);
-  hud.setTheme(t === 'light');
-  save.setTheme(t);
-}
+hud.setColorblind(save.data.settings.colorblind);
 
 /** "Reset progress": erase the save, put the settings back to defaults, go to the title. */
 function resetProgress() {
   game.resetProgress();
   sound.setMuted(false);
   hud.setMuted(false);
+  hud.setColorblind(false);
   const t = systemTheme();
   applyTheme(t);
   hud.setTheme(t === 'light');
@@ -131,10 +213,25 @@ const secondary = new SecondaryTouches();
 /** When the last launcher drag ended (ms): a press right after it is a grab, not a shot. */
 let moveEndedAt = -1e9;
 const FIRE_LOCKOUT_MS = 300;
-/** Single tap = fire (after a short wait), double tap = send the launcher to the nearest wall point. */
+/** Single tap = fire (after a short wait), double tap = send the launcher to the nearest wall point (touch/pen). */
 const taps = new TapGate();
 
-/** A still tap on the board: fire it later, or move the launcher if it completes a double tap. */
+let cancelHintShown = false;
+function setCancelHint(show: boolean) {
+  if (cancelHintShown === show) return;
+  cancelHintShown = show;
+  hud.setCancelHint(show);
+}
+
+function capturePointer(id: number) {
+  try {
+    canvas.setPointerCapture(id);
+  } catch {
+    /* pointer already ended or synthetic event */
+  }
+}
+
+/** A still touch/pen tap on the board: fire it later, or move the launcher if it completes a double tap. */
 function boardTap(e: PointerEvent, wx: number, wy: number) {
   const r = taps.tap({ t: performance.now(), sx: e.clientX, sy: e.clientY, wx, wy });
   if (r === 'double') {
@@ -149,7 +246,7 @@ let mouseInBoard = false;
 
 /** How close (world units) a press must be to the turret to grab it. */
 const GRAB_R = 64;
-/** A mouse press this close to the turret never fires: too easy to mean "grab". */
+/** A press this close to the turret never fires: too easy to mean "grab". */
 const NO_FIRE_R = 96;
 
 function inBay(wy: number) {
@@ -181,36 +278,53 @@ function bayTap(wx: number) {
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 canvas.addEventListener('pointerdown', (e) => {
-  sound.unlock();
-  canvas.setPointerCapture(e.pointerId);
+  unlockAudio();
   const [wx, wy] = renderer.screenToWorld(e.clientX, e.clientY);
   if (game.phase !== 'playing' || game.paused) return;
-  if (e.pointerType === 'mouse' && e.button === 2) {
-    game.swapColors();
-    return;
+  if (e.pointerType === 'mouse') {
+    if (e.button === 2) {
+      game.swapColors();
+      return;
+    }
+    if (e.button === 1) {
+      e.preventDefault();
+      if (inBoard(wx, wy)) {
+        game.moveLauncherToward(wx, wy);
+        moveEndedAt = performance.now();
+      }
+      return;
+    }
+    if (e.button !== 0) return;
+    if (e.shiftKey && inBoard(wx, wy)) {
+      game.moveLauncherToward(wx, wy);
+      moveEndedAt = performance.now();
+      return;
+    }
   }
-  if (e.pointerType === 'mouse' && e.button !== 0) return;
   const start = { id: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false };
   // A finger is already holding to aim: this one may only double-tap (move) or press bay buttons.
   if (active && active.mode === 'aim' && e.pointerType !== 'mouse') {
     secondary.down(e.pointerId, e.clientX, e.clientY, inBay(wy));
+    capturePointer(e.pointerId);
     return;
   }
   if (inBay(wy)) {
     active = { ...start, mode: 'bay' };
+    capturePointer(e.pointerId);
     return;
   }
   // Grab the turret, or press anywhere off the board, to slide it along the walls.
   if (nearTurret(wx, wy) || !inBoard(wx, wy)) {
     active = { ...start, mode: 'move' };
+    capturePointer(e.pointerId);
     if (!inBoard(wx, wy)) game.moveLauncherToward(wx, wy);
     setCursor('grabbing');
     return;
   }
-  // The second press of a double tap: handled when it is released (touch) or now (mouse).
-  if (taps.wouldDouble(performance.now(), e.clientX, e.clientY)) {
-    if (e.pointerType === 'mouse') boardTap(e, wx, wy);
-    else active = { ...start, mode: 'aim' };
+  // Touch / pen double tap: handled when the second press is released.
+  if (e.pointerType !== 'mouse' && taps.wouldDouble(performance.now(), e.clientX, e.clientY)) {
+    active = { ...start, mode: 'aim' };
+    capturePointer(e.pointerId);
     return;
   }
   // A press near (but not on) the turret is ambiguous: treat it as a grab, never a shot.
@@ -221,18 +335,21 @@ canvas.addEventListener('pointerdown', (e) => {
     performance.now() - moveEndedAt < FIRE_LOCKOUT_MS
   ) {
     active = { ...start, mode: 'move' };
+    capturePointer(e.pointerId);
     setCursor('grabbing');
     return;
   }
   if (e.pointerType === 'mouse') {
     game.aimAt(wx, wy);
-    boardTap(e, wx, wy);
+    game.fire();
     return;
   }
   // touch / pen: aim while held, fire on release
   active = { ...start, mode: 'aim' };
+  capturePointer(e.pointerId);
   secondary.endHold();
   aimPos = [wx, wy];
+  setCancelHint(false);
   game.aimAt(wx, wy);
 });
 
@@ -246,7 +363,9 @@ canvas.addEventListener('pointermove', (e) => {
     if (Math.hypot(e.clientX - active.startX, e.clientY - active.startY) > 8) active.moved = true;
     if (active.mode === 'aim') {
       aimPos = [wx, wy];
-      game.aimAt(wx, wy);
+      const cancelling = inBay(wy);
+      setCancelHint(cancelling);
+      if (!cancelling) game.aimAt(wx, wy);
     } else if (active.moved) game.moveLauncherToward(wx, wy);
     return;
   }
@@ -287,6 +406,7 @@ function endPointer(e: PointerEvent, cancelled: boolean) {
   const a = active;
   active = null;
   aimPos = null;
+  setCancelHint(false);
   if (a.mode === 'aim') secondary.endHold();
   if (a.mode === 'move') {
     setCursor('grab');
@@ -305,6 +425,10 @@ function endPointer(e: PointerEvent, cancelled: boolean) {
 }
 canvas.addEventListener('pointerup', (e) => endPointer(e, false));
 canvas.addEventListener('pointercancel', (e) => endPointer(e, true));
+canvas.addEventListener('lostpointercapture', (e) => {
+  if (secondary.has(e.pointerId)) secondary.cancel(e.pointerId);
+  else if (active && active.id === e.pointerId) endPointer(e, true);
+});
 
 const held = new Set<string>();
 function updateMove() {
@@ -315,14 +439,16 @@ function updateMove() {
 }
 
 window.addEventListener('keydown', (e) => {
-  sound.unlock();
+  unlockAudio();
   if (e.repeat && !e.code.startsWith('Arrow') && e.code !== 'KeyA' && e.code !== 'KeyD') return;
   held.add(e.code);
   updateMove();
   switch (e.code) {
     case 'Space':
-      e.preventDefault();
-      game.swapColors();
+      if (game.phase === 'playing' && !game.paused && !hud.confirming) {
+        e.preventDefault();
+        game.swapColors();
+      }
       break;
     case 'KeyP':
     case 'Escape':
@@ -336,13 +462,23 @@ window.addEventListener('keydown', (e) => {
     case 'KeyM':
       hud.setMuted(toggleMute());
       break;
-    case 'Enter':
+    case 'Enter': {
       if (hud.confirming) break; // never erase, or play, from a stray Enter
-      if (game.phase === 'title') document.getElementById('btn-play')!.click();
-      else if (game.phase === 'cleared') document.getElementById('btn-next')!.click();
-      else if (game.phase === 'gameover') document.getElementById('btn-again')!.click();
-      else if (game.paused) document.getElementById('btn-resume')!.click();
+      const overlay = document.getElementById('overlay');
+      const focused = document.activeElement;
+      // Let native Enter activate whichever button inside an overlay panel is currently focused.
+      if (focused instanceof HTMLButtonElement && overlay?.contains(focused)) break;
+      let btn: HTMLElement | null = null;
+      if (game.phase === 'title') btn = document.getElementById('btn-play');
+      else if (game.phase === 'cleared') btn = document.getElementById('btn-next');
+      else if (game.phase === 'gameover') btn = document.getElementById('btn-again');
+      else if (game.paused) btn = document.getElementById('btn-resume');
+      if (btn && !btn.hidden) {
+        e.preventDefault();
+        btn.click();
+      }
       break;
+    }
   }
 });
 window.addEventListener('keyup', (e) => {
@@ -352,7 +488,25 @@ window.addEventListener('keyup', (e) => {
 window.addEventListener('blur', () => {
   held.clear();
   updateMove();
+  active = null;
+  aimPos = null;
+  setCancelHint(false);
   if (game.phase === 'playing' && !game.paused) game.paused = true;
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    held.clear();
+    updateMove();
+    active = null;
+    aimPos = null;
+    setCancelHint(false);
+    taps.cancel();
+    secondary.clear();
+    if (game.phase === 'playing' && !game.paused) game.paused = true;
+    sound.setMood(false, 0, false);
+  } else if (audioUnlocked) {
+    sound.unlock();
+  }
 });
 
 window.addEventListener('resize', () => {
@@ -391,7 +545,7 @@ function drainEvents() {
         sound.bumper();
         break;
       case 'capture':
-        sound.capture(ev.cells, ev.reveal, ev.pops);
+        sound.capture(ev.cells, ev.reveal, ev.pops, ev.combo);
         buzz(ev.cells > 1500 ? [18, 40, 18] : 12);
         break;
       case 'seal-empty':
@@ -399,6 +553,7 @@ function drainEvents() {
         break;
       case 'popup':
         hud.popup(ev.x, ev.y, ev.text, ev.color, ev.size);
+        if (ev.text === 'Last drop!') hud.announce('Last ink drop remaining.');
         break;
       case 'break':
         sound.breakTrail();
@@ -408,16 +563,26 @@ function drainEvents() {
         sound.absorb();
         break;
       case 'wisp-pop':
-        sound.wispPop(ev.i);
+        sound.wispPop(ev.i, ev.combo);
+        break;
+      case 'trick':
+        sound.trick();
         break;
       case 'levelclear':
         sound.levelClear();
+        hud.announce(`Level ${game.level} cleared. Bonus ${ev.bonus.toLocaleString()} points.`);
         break;
       case 'gameover':
         sound.gameOver();
+        hud.announce(
+          `Game over. Final score ${Math.round(game.score).toLocaleString()} on level ${game.level}.${ev.best ? ' New best!' : ''}`,
+        );
         break;
       case 'levelstart':
         hud.levelToast(ev.level, ev.target, ev.bouncy);
+        hud.announce(
+          `Level ${ev.level}. Fill ${Math.round(ev.target * 100)} percent or pop all wisps.${ev.bouncy ? ' Bouncy walls.' : ''}`,
+        );
         break;
       case 'swap':
         sound.swap();
@@ -444,31 +609,67 @@ function drainEvents() {
 
 // ------------------------------------------------------------------ adaptive quality
 
-// Keep the frame rate smooth on weaker GPUs by trading render resolution.
-const forcedQ = Number(new URLSearchParams(location.search).get('q'));
+// Keep the frame rate smooth on weaker GPUs by trading render resolution,
+// adapting the target frame budget to the display's natural refresh rate.
+const forcedQ = Number(params.get('q'));
 if (forcedQ > 0) {
   renderer.quality = Math.min(1, Math.max(0.2, forcedQ));
   renderer.resize();
 }
+const MIN_BUDGET = 1 / 144;
+const MAX_BUDGET = 1 / 30;
+const RESIZE_COOLDOWN = 2.0;
+
+let budget = 1 / 60;
+let dtEma = 1 / 60;
 let slowTime = 0;
 let fastTime = 0;
-function adaptQuality(dt: number) {
-  if (forcedQ > 0 || document.hidden) return;
-  if (dt > 0.021) {
+let resizeCooldown = 0;
+
+function targetRefreshPeriod(interval: number) {
+  if (interval < 0.0078) return 1 / 144;
+  if (interval < 0.011) return 1 / 120;
+  if (interval < 0.013) return 1 / 90;
+  if (interval < 0.022) return 1 / 60;
+  return 1 / 30;
+}
+
+function adaptQuality(rawDt: number) {
+  if (forcedQ > 0 || document.hidden || rawDt <= 0 || rawDt > 0.15) return;
+  const dt = Math.min(rawDt, 0.1);
+  if (resizeCooldown > 0) resizeCooldown = Math.max(0, resizeCooldown - dt);
+
+  const clamped = Math.min(MAX_BUDGET, Math.max(MIN_BUDGET, rawDt));
+  const steady = rawDt >= MIN_BUDGET * 0.85 && rawDt <= MAX_BUDGET * 1.15 && Math.abs(rawDt - dtEma) < dtEma * 0.18;
+  dtEma += (clamped - dtEma) * 0.08;
+  if (steady) {
+    const target = targetRefreshPeriod(dtEma);
+    const rate = target < budget ? 0.1 : 0.04;
+    budget = Math.min(MAX_BUDGET, Math.max(MIN_BUDGET, budget + (target - budget) * rate));
+  }
+
+  if (rawDt > budget * 1.32) {
     slowTime += dt;
     fastTime = 0;
   } else {
     slowTime = Math.max(0, slowTime - dt * 0.5);
-    if (dt < 0.0175) fastTime += dt;
+    if (rawDt < budget * 1.12) fastTime += dt;
+    else fastTime = 0;
   }
-  if (slowTime > 0.6 && renderer.quality > 0.45) {
+
+  if (resizeCooldown > 0) return;
+  if (slowTime > 0.75 && renderer.quality > 0.45) {
     renderer.quality = Math.max(0.45, renderer.quality * 0.8);
     renderer.resize();
     slowTime = 0;
+    fastTime = 0;
+    resizeCooldown = RESIZE_COOLDOWN;
   } else if (fastTime > 6 && renderer.quality < 1) {
     renderer.quality = Math.min(1, renderer.quality * 1.15);
     renderer.resize();
     fastTime = 0;
+    slowTime = 0;
+    resizeCooldown = RESIZE_COOLDOWN;
   }
 }
 
@@ -476,7 +677,7 @@ function adaptQuality(dt: number) {
 
 let last = performance.now();
 let acc = 0;
-let manual = new URLSearchParams(location.search).has('manual'); // debug: drive frames by hand
+let manual = params.has('manual'); // debug: drive frames by hand
 function frame(now: number) {
   if (manual) {
     last = now;
@@ -486,6 +687,7 @@ function frame(now: number) {
   if (game.phase !== 'playing' || game.paused) {
     taps.cancel();
     secondary.clear();
+    setCancelHint(false);
   } else {
     const shot = taps.due(performance.now());
     if (shot) {
@@ -498,6 +700,13 @@ function frame(now: number) {
   last = now;
   adaptQuality(rawDt);
   debug.frame(rawDt);
+
+  const aimInCancelZone = active?.mode === 'aim' && aimPos !== null && inBay(aimPos[1]);
+  // a tapped shot waiting out the double-tap window keeps the guide (and the drop's aim) up
+  const showGuide = !aimInCancelZone && (mouseInBoard || active?.mode === 'aim' || active?.mode === 'move' || taps.pending !== null);
+  renderer.aimGuide = showGuide;
+  game.aimPreviewEnabled = showGuide;
+
   acc += dt;
   let steps = 0;
   while (acc >= STEP && steps < 12) {
@@ -506,12 +715,22 @@ function frame(now: number) {
     steps++;
   }
   if (steps >= 12) acc = 0;
-  if (game.phase === 'playing' && !game.paused) {
-    if (aimPos && active?.mode === 'aim') game.aimAt(aimPos[0], aimPos[1]);
+  const activePlay = game.phase === 'playing' && !game.paused;
+  if (activePlay) {
+    if (aimPos && active?.mode === 'aim' && !aimInCancelZone) game.aimAt(aimPos[0], aimPos[1]);
     else if (mouseAim && !active) game.aimAt(mouseAim[0], mouseAim[1]);
   }
-  // a tapped shot waiting out the double-tap window keeps the guide (and the drop's aim) up
-  renderer.aimGuide = mouseInBoard || active?.mode === 'aim' || active?.mode === 'move' || taps.pending !== null;
+  sound.setMood(activePlay && !game.wipe, game.progress(), game.frozen());
+  if (activePlay && !game.wipe) {
+    const L = game.launcher;
+    let slideSpeed = Math.abs(L.vs);
+    if (L.move !== 0 && !L.fine) {
+      const k = Math.min(1, L.keyHeld / KEY_RAMP);
+      slideSpeed = KEY_SPEED_MIN + (KEY_SPEED_MAX - KEY_SPEED_MIN) * k * k * (3 - 2 * k);
+    }
+    if (slideSpeed > 220) sound.slide(Math.min(1, slideSpeed / 1000));
+  }
+
   renderer.render(game, acc / STEP);
   drainEvents();
   hud.update(dt);
@@ -519,7 +738,22 @@ function frame(now: number) {
 }
 requestAnimationFrame(frame);
 
-// handy for debugging from the console
+// ------------------------------------------------------------------ PWA
+
+if (
+  'serviceWorker' in navigator &&
+  (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1') &&
+  !import.meta.env.DEV
+) {
+  const registerSw = () => {
+    void navigator.serviceWorker.register('./sw.js').catch(() => {});
+  };
+  if (document.readyState === 'complete') registerSw();
+  else window.addEventListener('load', registerSw, { once: true });
+}
+
+// ------------------------------------------------------------------ debug & agent API
+
 (window as unknown as { inkbound: unknown }).inkbound = {
   game,
   renderer,
@@ -533,5 +767,67 @@ requestAnimationFrame(frame);
     renderer.render(game, 0);
     drainEvents();
     hud.update(sec);
+  },
+  snapshot() {
+    const L = game.launcher;
+    return {
+      phase: game.phase,
+      paused: game.paused,
+      level: game.level,
+      daily: game.daily,
+      dailyDate: game.dailyDate,
+      dailyCleared: game.dailyCleared,
+      dailyDone: game.dailyDone,
+      seed: game.seed,
+      score: game.score,
+      best: game.best,
+      lives: game.lives,
+      hardCharges: game.hardCharges,
+      prismReady: game.prismReady,
+      progress: game.progress(),
+      target: game.spec.target,
+      bouncy: game.spec.wallBounces > 0,
+      theme: currentTheme(),
+      colorblind: save.data.settings.colorblind,
+      quality: renderer.quality,
+      fps: debug.fps,
+      launcher: { x: L.x, y: L.y, s: L.s, angle: L.angle },
+      queue: [...game.queue],
+      wisps: game.wisps.map((w) => ({ x: w.x, y: w.y, kind: w.kind, color: w.color, popAt: w.popAt })),
+      orbs: game.orbs.map((o) => ({ x: o.x, y: o.y, kind: o.kind })),
+      popPreviewCount: game.popPreview.length,
+      hasShot: !!game.shot,
+      glError: renderer.gl.getError(),
+    };
+  },
+  goto(level: number, seed?: number) {
+    const lv = Math.max(1, Math.floor(level));
+    game.wipe = null;
+    game.wipeRadius = 0;
+    game.paused = false;
+    game.daily = false;
+    game.dailyDate = '';
+    game.dailyCleared = 0;
+    game.dailyDone = false;
+    game.setupLevel(lv, false, seed);
+    game.phase = 'playing';
+    game.phaseTime = 0;
+    renderer.render(game, 0);
+    drainEvents();
+    hud.update(0);
+  },
+  setTheme(t: Theme) {
+    setTheme(t);
+  },
+  setColorblind(on: boolean) {
+    setColorblind(on);
+  },
+  fireAt(wx: number, wy: number) {
+    game.aimAt(wx, wy);
+    return game.fire();
+  },
+  startDaily(dateKey?: string) {
+    game.paused = false;
+    game.startDaily(dateKey);
   },
 };

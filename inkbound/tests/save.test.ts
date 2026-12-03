@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { STEP } from '../src/config';
+import { MAX_HARD_CHARGES, MAX_LIVES, STEP } from '../src/config';
 import { Game } from '../src/game';
-import { type KeyValueStore, LEGACY_KEYS, SAVE_KEY, SaveStore, defaults, sanitize } from '../src/save';
+import { type KeyValueStore, LEGACY_KEYS, SAVE_KEY, SaveStore, browserStorage, defaults, sanitize } from '../src/save';
 
 /** A Map-backed stand-in for localStorage. */
 function memory(init: Record<string, string> = {}) {
@@ -36,10 +36,11 @@ describe('SaveStore', () => {
     a.recordScore(20000);
     a.setTheme('light');
     a.setMuted(true);
+    a.setColorblind(true);
     const b = new SaveStore(mem);
     expect(b.data.run).toEqual({ level: 5, score: 12340, lives: 4, hardCharges: 2 });
     expect(b.data.records).toEqual({ best: 20000, bestLevel: 5 });
-    expect(b.data.settings).toEqual({ theme: 'light', muted: true });
+    expect(b.data.settings).toEqual({ theme: 'light', muted: true, colorblind: true });
     expect(JSON.parse(mem.map.get(SAVE_KEY)!).v).toBe(1);
   });
 
@@ -54,7 +55,7 @@ describe('SaveStore', () => {
     const mem = memory({ [LEGACY_KEYS.best]: '7435', [LEGACY_KEYS.muted]: '1', [LEGACY_KEYS.theme]: 'dark' });
     const s = new SaveStore(mem);
     expect(s.data.records.best).toBe(7435);
-    expect(s.data.settings).toEqual({ theme: 'dark', muted: true });
+    expect(s.data.settings).toEqual({ theme: 'dark', muted: true, colorblind: false });
     for (const k of Object.values(LEGACY_KEYS)) expect(mem.map.has(k)).toBe(false);
     expect(new SaveStore(mem).data.records.best).toBe(7435);
   });
@@ -66,13 +67,83 @@ describe('SaveStore', () => {
 
   it('keeps the valid fields and drops invalid ones', () => {
     const d = sanitize({
-      run: { level: 0, score: 'lots', lives: 9, hardCharges: -1 },
-      records: { best: 900, bestLevel: 3.5 },
-      settings: { theme: 'purple', muted: 'yes' },
+      run: { level: 0, score: 'lots', lives: MAX_LIVES + 3, hardCharges: -1 },
+      records: { best: 900, bestLevel: 3.5, daily: { date: '2026-02-31', score: 500, cleared: 2, lives: 3 } },
+      settings: { theme: 'purple', muted: 'yes', colorblind: 1 },
     });
     expect(d.run).toBeNull();
     expect(d.records).toEqual({ best: 900, bestLevel: 0 });
-    expect(d.settings).toEqual({ theme: null, muted: false });
+    expect(d.settings).toEqual({ theme: null, muted: false, colorblind: false });
+  });
+
+  it('preserves v1 saves that predate colorblind and daily fields', () => {
+    const legacyV1 = JSON.stringify({
+      v: 1,
+      run: { level: 3, score: 5000, lives: MAX_LIVES, hardCharges: MAX_HARD_CHARGES },
+      records: { best: 8000, bestLevel: 4 },
+      settings: { theme: 'dark', muted: false },
+    });
+    const s = new SaveStore(memory({ [SAVE_KEY]: legacyV1 }));
+    expect(s.data.run).toEqual({ level: 3, score: 5000, lives: MAX_LIVES, hardCharges: MAX_HARD_CHARGES });
+    expect(s.data.records).toEqual({ best: 8000, bestLevel: 4 });
+    expect(s.data.settings).toEqual({ theme: 'dark', muted: false, colorblind: false });
+  });
+
+  it('round-trips and sanitizes colorblind setting', () => {
+    const mem = memory();
+    const s = new SaveStore(mem);
+    expect(s.data.settings.colorblind).toBe(false);
+    s.setColorblind(true);
+    expect(new SaveStore(mem).data.settings.colorblind).toBe(true);
+    s.setColorblind(false);
+    expect(new SaveStore(mem).data.settings.colorblind).toBe(false);
+    expect(sanitize({ settings: { colorblind: 'true' } }).settings.colorblind).toBe(false);
+    expect(sanitize({ settings: { colorblind: true } }).settings.colorblind).toBe(true);
+  });
+
+  it('round-trips, sanitizes, and enforces overwrite rules for daily records', () => {
+    const mem = memory();
+    const s = new SaveStore(mem);
+
+    // First daily record is saved and persists
+    expect(s.recordDaily({ date: '2026-12-03', score: 12000, cleared: 3, lives: 2 })).toBe(true);
+    expect(new SaveStore(mem).data.records.daily).toEqual({ date: '2026-12-03', score: 12000, cleared: 3, lives: 2 });
+
+    // Lower or equal score on the same date does not overwrite
+    expect(s.recordDaily({ date: '2026-12-03', score: 12000, cleared: 4, lives: 3 })).toBe(false);
+    expect(s.recordDaily({ date: '2026-12-03', score: 9000, cleared: 5, lives: 4 })).toBe(false);
+    expect(s.data.records.daily?.score).toBe(12000);
+
+    // Higher score on the same date overwrites
+    expect(s.recordDaily({ date: '2026-12-03', score: 18500, cleared: 5, lives: 4 })).toBe(true);
+    expect(new SaveStore(mem).data.records.daily).toEqual({ date: '2026-12-03', score: 18500, cleared: 5, lives: 4 });
+
+    // Older date never overwrites a newer date
+    expect(s.recordDaily({ date: '2026-12-02', score: 99999, cleared: 5, lives: 6 })).toBe(false);
+    expect(s.data.records.daily?.date).toBe('2026-12-03');
+
+    // Newer date replaces older date even with a lower score
+    expect(s.recordDaily({ date: '2026-12-04', score: 4000, cleared: 1, lives: 0 })).toBe(true);
+    expect(new SaveStore(mem).data.records.daily).toEqual({ date: '2026-12-04', score: 4000, cleared: 1, lives: 0 });
+
+    // Sanitization drops invalid daily records and keeps valid ones
+    expect(sanitize({ records: { daily: { date: '2026-12-04', score: 4000, cleared: 5, lives: 6 } } }).records.daily).toEqual({
+      date: '2026-12-04',
+      score: 4000,
+      cleared: 5,
+      lives: 6,
+    });
+    expect(sanitize({ records: { daily: { date: '12/04/2026', score: 100, cleared: 1, lives: 1 } } }).records.daily).toBeUndefined();
+    expect(sanitize({ records: { daily: { date: '2026-12-04', score: -1, cleared: 1, lives: 1 } } }).records.daily).toBeUndefined();
+    expect(sanitize({ records: { daily: { date: '2026-12-04', score: 100, cleared: 1.5, lives: 1 } } }).records.daily).toBeUndefined();
+    expect(
+      sanitize({ records: { daily: { date: '2026-12-04', score: 100, cleared: 1, lives: MAX_LIVES + 1 } } }).records.daily,
+    ).toBeUndefined();
+  });
+
+  it('browserStorage returns null cleanly in Node without DOM', () => {
+    expect(typeof window).toBe('undefined');
+    expect(browserStorage()).toBeNull();
   });
 
   it('works in memory when storage throws or is missing', () => {

@@ -54,6 +54,8 @@
   --violet: #ad75ff;
   --freeze: #9fdcff;
   --hard: #ffd45e;
+  --prism: #d98cff;
+  --quickdry: #59f2b8;
   --bouncy: #8ff3ff; /* bouncy walls: the glowing edge */
   /* the color loaded in the launcher; hud.ts keeps it current */
   --ink-current: var(--mint);
@@ -111,6 +113,27 @@ body {
   color: #fff;
 }
 
+#icons {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+  display: block;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
 canvas#c {
   position: fixed;
   inset: 0;
@@ -122,6 +145,13 @@ canvas#c {
 .hidden {
   opacity: 0 !important;
   pointer-events: none !important;
+}
+
+button[hidden],
+.sub[hidden],
+#cancel-hint[hidden],
+#nogl[hidden] {
+  display: none;
 }
 
 button {
@@ -258,9 +288,10 @@ svg {
 }
 #powers {
   display: flex;
-  gap: 12px;
+  gap: 10px;
   font-weight: 600;
   font-variant-numeric: tabular-nums lining-nums;
+  white-space: nowrap;
 }
 #powers span {
   display: inline-flex;
@@ -274,8 +305,14 @@ svg {
 #powers .p-freeze {
   color: var(--freeze);
 }
+#powers .p-quickdry {
+  color: var(--quickdry);
+}
 #powers .p-hard {
   color: var(--hard);
+}
+#powers .p-prism {
+  color: var(--prism);
 }
 #lives {
   display: flex;
@@ -284,6 +321,20 @@ svg {
   color: var(--coral);
   font-weight: 600;
   font-variant-numeric: tabular-nums lining-nums;
+}
+#hud.last-drop #lives {
+  animation: last-drop-pulse 1.15s var(--ease-in-out) infinite;
+}
+@keyframes last-drop-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.16);
+    opacity: 0.72;
+  }
 }
 #lives span {
   margin-left: 2px;
@@ -329,17 +380,6 @@ button.icon svg {
   height: 18px;
   fill: currentColor;
 }
-button.icon svg .s {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-}
-button.icon svg .f {
-  stroke: currentColor;
-  stroke-width: 1.2;
-  stroke-linejoin: round;
-}
 button.icon .mut,
 button.icon.off .on {
   display: none;
@@ -350,11 +390,21 @@ button.icon.off .mut {
 button.icon.off {
   color: var(--dim);
 }
+button.btn-cb.on {
+  background: rgba(var(--ink-current-rgb), 0.18);
+  border-color: var(--ink-current);
+  color: var(--ink-current);
+}
 @media (hover: hover) {
   button.icon:hover {
     background: rgba(233, 236, 255, 0.1);
     border-color: var(--line-hi);
     color: var(--ink);
+  }
+  button.btn-cb.on:hover {
+    background: rgba(var(--ink-current-rgb), 0.26);
+    border-color: var(--ink-current);
+    color: var(--ink-current);
   }
 }
 button.icon:active {
@@ -377,9 +427,26 @@ button.icon:active {
   top: 0;
   transform: translateX(-50%);
   white-space: nowrap;
+  transition: opacity 0.18s var(--ease-out);
 }
 #bay-labels .lbl-ink {
   color: var(--soft);
+}
+#bay-labels.cancelling .lbl-ink,
+#bay-labels.cancelling .lbl-next {
+  opacity: 0;
+}
+#bay-labels .cancel-hint {
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -35%);
+  padding: 4px 12px;
+  border-radius: 99px;
+  background: rgba(13, 15, 32, 0.9);
+  border: 1px solid var(--line-hi);
+  color: var(--ink);
+  letter-spacing: 0.08em;
+  box-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.75);
 }
 
 /* ---------- popups ---------- */
@@ -392,8 +459,10 @@ button.icon:active {
 .popup {
   position: absolute;
   transform: translate(-50%, -50%);
+  width: max-content;
+  max-width: calc(var(--bw) - 24px);
+  text-align: center;
   font-weight: 650;
-  white-space: nowrap;
   text-shadow:
     0 0 14px currentColor,
     0 2px 3px rgba(0, 0, 0, 0.6);
@@ -451,13 +520,16 @@ button.icon:active {
     'opsz' 144;
 }
 #toast .t2 {
+  font-family: var(--font-display);
+  font-style: italic;
   font-size: var(--t-lead);
-  font-weight: 450;
+  font-weight: 420;
   color: var(--soft);
   margin-top: 8px;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
 }
 #toast .t2 b {
+  font-style: normal;
   color: var(--ink);
   font-weight: 600;
 }
@@ -522,12 +594,12 @@ button.icon:active {
   animation-duration: 6.5s;
 }
 
-/* a small tracked kicker over the card's title */
+/* intro card kicker: a pencil note over the card's title */
 #intro .i0 {
-  font-size: var(--t-micro);
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 450;
+  font-size: var(--t-small);
   color: var(--dim);
   margin-bottom: 2px;
 }
@@ -535,12 +607,15 @@ button.icon:active {
   margin-top: 10px;
 }
 #intro .i1 {
-  font-size: var(--t-h3);
-  font-weight: 600;
+  font-size: 22px;
+  font-weight: 580;
   letter-spacing: -0.005em;
   color: var(--amber);
   font-family: var(--font-display);
-  font-variation-settings: var(--display-axes);
+  font-variation-settings:
+    'SOFT' 100,
+    'WONK' 1,
+    'opsz' 48;
   line-height: 1.15;
 }
 #intro .i2 {
@@ -569,7 +644,9 @@ button.icon:active {
   }
 }
 
-/* ---------- overlay panels ---------- */
+/* ---------- overlay panels & printed cards ----------
+   Fraunces is the menu voice (headings, buttons, figures); its italic is the
+   aside / pencil-note voice; Bricolage carries the small labels. */
 #overlay {
   position: fixed;
   inset: 0;
@@ -614,13 +691,16 @@ button.icon:active {
   width: min(380px, calc(100vw - 32px));
   max-height: calc(100vh - 32px);
   overflow: auto;
-  padding: 30px 26px 22px;
-  border-radius: 22px;
+  padding: 30px 28px 24px;
+  border-radius: 18px;
   background: linear-gradient(180deg, var(--surface-hi), var(--surface));
   border: 1px solid var(--line);
+  /* a printed card: a fine inner rule a few px inside the edge */
   box-shadow:
     0 28px 70px -18px rgba(0, 0, 0, 0.85),
-    inset 0 1px 0 rgba(233, 236, 255, 0.06);
+    inset 0 0 0 1px var(--line),
+    inset 0 0 0 6px var(--surface),
+    inset 0 0 0 7px var(--line);
   transform: translateY(14px) scale(0.98);
 }
 
@@ -640,10 +720,7 @@ button.icon:active {
   /* type scales with the board, so a big desktop board doesn't get phone-sized copy */
   font-size: clamp(14px, calc(var(--bw) * 0.04), 19px);
   background: linear-gradient(180deg, rgba(5, 6, 12, 0.6) 0%, rgba(5, 6, 12, 0) 22%);
-}
-/* still scrolls on short screens, but no scrollbar flashing in while the
-   content slides up on entry */
-.panel[data-panel='title'] {
+  /* still scrolls on short screens, but no scrollbar flashing in while content slides up */
   scrollbar-width: none;
 }
 .panel[data-panel='title']::-webkit-scrollbar {
@@ -799,16 +876,15 @@ body:not(.touch) p.keys.mouse-only {
   font-weight: 500;
 }
 
+/* buttons: Fraunces labels on inked blocks with a printed offset that presses in */
 button.big,
 button.ghost {
   display: block;
   width: 100%;
   margin: 10px 0 0;
-  padding: 15px 18px;
-  font-size: var(--t-lead);
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  border-radius: var(--radius);
+  font-family: var(--font-display);
+  letter-spacing: 0;
+  border-radius: 12px;
   cursor: pointer;
   transition:
     transform 0.18s var(--ease-out),
@@ -819,13 +895,29 @@ button.ghost {
     filter 0.2s;
 }
 button.big {
+  padding: 15px 18px;
+  font-size: 19px;
+  font-weight: 600;
+  font-variation-settings:
+    'SOFT' 100,
+    'WONK' 1,
+    'opsz' 36;
   color: #071015;
   border: 0;
   background: var(--ink-current);
   box-shadow:
-    0 10px 28px -8px rgba(var(--ink-current-rgb), 0.6),
-    inset 0 1px 0 rgba(255, 255, 255, 0.45),
-    inset 0 -2px 0 rgba(0, 0, 0, 0.15);
+    0 4px 0 rgba(0, 0, 0, 0.32),
+    0 12px 24px -12px rgba(var(--ink-current-rgb), 0.7),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+button.ghost {
+  background: transparent;
+  color: var(--soft);
+  border: 1px solid var(--line);
+  font-style: italic;
+  font-weight: 450;
+  font-size: var(--t-lead);
+  padding: 12px;
 }
 @media (hover: hover) {
   button.big:hover {
@@ -843,30 +935,58 @@ button.big {
   }
 }
 button.big:active {
-  transform: translateY(1px) scale(0.985);
+  transform: translateY(3px);
   filter: brightness(0.96);
-}
-button.ghost {
-  background: transparent;
-  color: var(--soft);
-  border: 1px solid var(--line);
-  font-size: 14px;
-  padding: 12px;
-}
-.panel[data-panel='title'] button.big {
-  font-size: 1.13em;
-  padding: 0.9em 1em;
+  box-shadow:
+    0 1px 0 rgba(0, 0, 0, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
 }
 button.ghost:active {
   transform: scale(0.985);
+}
+/* the title screen's Play button is the biggest call to action */
+.panel[data-panel='title'] button.big {
+  font-size: 1.3em;
+  padding: 0.9em 1em;
+}
+
+.daily-btn {
+  margin-top: 8px;
+}
+.daily-badge {
+  margin: 6px 0 0;
+  text-align: center;
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: 0.88em;
+  color: var(--soft);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.daily-badge:empty {
+  display: none;
+}
+
+.card-actions-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.card-actions-row > button {
+  flex: 1;
+  min-width: 0;
+  margin-top: 0;
+  padding: 11px 10px;
+  font-size: 16px;
 }
 
 .best {
   margin: 0.8em 0 0;
   min-height: 1em;
   text-align: center;
-  font-size: 0.93em;
-  font-weight: 600;
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: 1em;
+  font-weight: 500;
   color: var(--amber);
   font-variant-numeric: tabular-nums lining-nums;
 }
@@ -908,20 +1028,64 @@ kbd {
   background: rgba(233, 236, 255, 0.04);
 }
 
-h2 {
-  margin: 0 0 18px;
-  font-size: var(--t-h2);
-  font-weight: 600;
-  line-height: 1.1;
-  letter-spacing: -0.015em;
+.panel.card h2 {
+  margin: 0;
+  font-size: 34px;
+  font-weight: 560;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
   text-wrap: balance;
   font-family: var(--font-display);
   font-variation-settings:
-    var(--display-axes),
-    'opsz' 72;
+    'SOFT' 100,
+    'WONK' 1,
+    'opsz' 96;
 }
+/* ornament rule: hairlines either side of a small inked diamond */
+.orn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px auto 16px;
+  width: 62%;
+  color: var(--dim);
+}
+.orn::before,
+.orn::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: currentColor;
+  opacity: 0.55;
+}
+.orn i {
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  background: var(--ink-current);
+  border-radius: 1px;
+}
+
+/* italic asides and pencil notes */
+.aside,
+.panel.card .sub,
+.popline,
+.newbest {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 420;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.aside {
+  margin: -4px 0 18px;
+  font-size: var(--t-lead);
+  color: var(--soft);
+}
+
+/* the stats as a ledger: label, dotted leader, figure */
 .stats {
-  margin: 0 0 6px;
+  margin: 0 0 8px;
   text-align: left;
   font-size: var(--t-body);
 }
@@ -929,73 +1093,100 @@ h2 {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  padding: 10px 2px;
-  border-bottom: 1px solid var(--line);
+  gap: 8px;
+  padding: 7px 0;
 }
 .stats dt {
-  color: var(--dim);
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 8px;
+  font-size: var(--t-body);
+  color: var(--soft);
+}
+.stats dt::after {
+  content: '';
+  flex: 1;
+  border-bottom: 1.5px dotted var(--line-hi);
+  transform: translateY(-3px);
 }
 .stats dd {
   margin: 0;
-  font-weight: 600;
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 560;
+  font-variation-settings:
+    var(--number-axes),
+    'opsz' 36;
   font-variant-numeric: tabular-nums lining-nums;
 }
 .stats .hl {
-  border-bottom: 0;
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-hi);
 }
 .stats .hl dt {
-  color: var(--soft);
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: var(--t-lead);
+  color: var(--ink);
+}
+.stats .hl dt::after {
+  border-bottom-color: transparent;
 }
 .stats .hl dd {
-  font-size: 24px;
+  font-size: 28px;
+  font-weight: 620;
   color: var(--amber);
-  font-family: var(--font-display);
-  font-variation-settings: var(--number-axes);
+  font-variation-settings:
+    var(--number-axes),
+    'opsz' 72;
 }
+
 .sub {
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: 6px;
+  gap: 0.28em;
   margin: 4px 0 16px;
+  font-size: var(--t-lead);
   color: var(--soft);
 }
 .sub svg.drop {
   color: var(--coral);
 }
 .final {
-  font-size: 64px;
-  font-weight: 650;
+  font-size: 72px;
+  font-weight: 600;
   line-height: 1;
+  letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums lining-nums;
   text-shadow: 0 0 26px rgba(150, 165, 255, 0.45);
   font-family: var(--font-display);
   font-variation-settings:
-    var(--number-axes),
+    'SOFT' 100,
+    'WONK' 0,
     'opsz' 144;
-  letter-spacing: -0.02em;
 }
 .popline {
   display: none;
   margin: 10px 0 0;
-  font-size: var(--t-lead);
-  font-weight: 600;
+  font-size: 19px;
+  font-weight: 500;
   color: var(--amber);
   text-shadow: 0 0 18px rgba(255, 190, 90, 0.45);
-  font-family: var(--font-display);
-  font-variation-settings: var(--display-axes);
+  font-variation-settings: 'WONK' 1;
 }
 .popline.show {
   display: block;
 }
 .newbest {
   display: none;
-  margin-top: 8px;
-  font-size: var(--t-micro);
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  margin-top: 4px;
+  font-size: 20px;
+  font-weight: 500;
   color: var(--amber);
+  transform: rotate(-2.5deg);
   animation: pulse 1s ease-in-out infinite alternate;
 }
 .newbest.show {
@@ -1014,6 +1205,79 @@ h2 {
   margin-top: 14px;
 }
 
+/* ---------- saved run and reset ---------- */
+.runinfo {
+  margin: 8px 0 0;
+  min-height: 1em;
+  text-align: center;
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: 0.95em;
+  color: var(--soft);
+  font-variant-numeric: lining-nums;
+}
+.runinfo:empty {
+  display: none;
+}
+.panel[data-panel='title'].has-run .how,
+.panel[data-panel='title'].has-run .more {
+  display: none;
+}
+/* with the rules folded away, keep the wordmark and the Continue block
+   together in the middle of the board instead of pinned to its two ends */
+.panel[data-panel='title'].has-run {
+  justify-content: center;
+  gap: clamp(20px, calc(var(--bw) * 0.07), 36px);
+}
+/* destructive, but muted: an outlined coral button, never the inked primary */
+button.danger {
+  display: block;
+  width: 100%;
+  margin: 10px 0 0;
+  padding: 12px;
+  font-family: var(--font-display);
+  font-size: var(--t-lead);
+  font-weight: 560;
+  color: var(--coral);
+  background: transparent;
+  border: 1.5px solid color-mix(in srgb, var(--coral) 45%, transparent);
+  border-radius: 12px;
+  cursor: pointer;
+  transition:
+    background 0.2s,
+    border-color 0.2s,
+    transform 0.15s var(--ease-out);
+}
+@media (hover: hover) {
+  button.danger:hover {
+    background: color-mix(in srgb, var(--coral) 10%, transparent);
+    border-color: var(--coral);
+  }
+}
+button.danger:active {
+  transform: scale(0.985);
+}
+/* the title's quiet reset link */
+button.linkish {
+  display: block;
+  margin: 12px auto 0;
+  padding: 4px 8px;
+  background: none;
+  border: 0;
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: var(--t-small);
+  color: var(--dim);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  button.linkish:hover {
+    color: var(--coral);
+  }
+}
+
 .touch-only {
   display: none;
 }
@@ -1027,9 +1291,6 @@ body.touch .mouse-only {
   display: none;
 }
 
-#nogl[hidden] {
-  display: none;
-}
 #nogl {
   position: fixed;
   inset: 0;
@@ -1040,12 +1301,33 @@ body.touch .mouse-only {
   color: var(--soft);
 }
 
+/* ---------- dev performance overlay (?debug or ` key) ---------- */
+#debug {
+  position: fixed;
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #9cf5c8;
+  font:
+    11px/1.4 ui-monospace,
+    'SF Mono',
+    Menlo,
+    Consolas,
+    monospace;
+  white-space: pre;
+  pointer-events: none;
+  z-index: 50;
+}
+#debug.slow {
+  color: #ff8a8a;
+}
+
+/* ---------- responsive & reduced motion ---------- */
 @media (max-width: 480px) {
   #hud {
     gap: 8px;
-  }
-  #hud .num {
-    font-size: 20px;
   }
   #hud .row,
   #powers {
@@ -1108,6 +1390,9 @@ body.touch .mouse-only {
     transition-duration: 0.01ms !important;
     transition-delay: 0s !important;
   }
+  #hud.last-drop #lives {
+    animation: none !important;
+  }
   /* keep transient messages readable: show, then fade without movement */
   #toast.show {
     animation: fade 2.4s linear forwards !important;
@@ -1126,316 +1411,6 @@ body.touch .mouse-only {
   }
   100% {
     opacity: 0;
-  }
-}
-
-/* ---------- dev performance overlay (?debug or ` key) ---------- */
-#debug {
-  position: fixed;
-  left: calc(8px + env(safe-area-inset-left, 0px));
-  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
-  padding: 6px 9px;
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.6);
-  color: #9cf5c8;
-  font:
-    11px/1.4 ui-monospace,
-    'SF Mono',
-    Menlo,
-    Consolas,
-    monospace;
-  white-space: pre;
-  pointer-events: none;
-  z-index: 50;
-}
-#debug.slow {
-  color: #ff8a8a;
-}
-
-/* ---------- menus: typeset like printed cards ----------
-   Fraunces is the menu voice (headings, buttons, figures); its italic is the
-   aside / pencil-note voice; Bricolage carries the small labels. */
-.panel.card {
-  padding: 30px 28px 24px;
-  border-radius: 18px;
-  /* a printed card: a fine inner rule a few px inside the edge */
-  box-shadow:
-    0 28px 70px -18px rgba(0, 0, 0, 0.85),
-    inset 0 0 0 1px var(--line),
-    inset 0 0 0 6px var(--surface),
-    inset 0 0 0 7px var(--line);
-}
-.panel.card h2 {
-  margin: 0;
-  font-size: 34px;
-  font-weight: 560;
-  line-height: 1.05;
-  letter-spacing: -0.02em;
-  font-variation-settings:
-    'SOFT' 100,
-    'WONK' 1,
-    'opsz' 96;
-}
-/* ornament rule: hairlines either side of a small inked diamond */
-.orn {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 12px auto 16px;
-  width: 62%;
-  color: var(--dim);
-}
-.orn::before,
-.orn::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: currentColor;
-  opacity: 0.55;
-}
-.orn i {
-  width: 7px;
-  height: 7px;
-  transform: rotate(45deg);
-  background: var(--ink-current);
-  border-radius: 1px;
-}
-/* italic asides and pencil notes */
-.aside,
-.panel.card .sub,
-.popline,
-.newbest {
-  font-family: var(--font-display);
-  font-style: italic;
-  font-weight: 420;
-  letter-spacing: 0;
-  text-transform: none;
-}
-.aside {
-  margin: -4px 0 18px;
-  font-size: var(--t-lead);
-  color: var(--soft);
-}
-.panel.card .sub {
-  font-size: var(--t-lead);
-  gap: 0.28em;
-}
-.popline {
-  font-size: 19px;
-  font-weight: 500;
-  font-variation-settings: 'WONK' 1;
-}
-.newbest {
-  font-size: 20px;
-  font-weight: 500;
-  margin-top: 4px;
-  transform: rotate(-2.5deg);
-}
-/* the stats as a ledger: label, dotted leader, figure */
-.stats {
-  margin: 0 0 8px;
-}
-.stats > div {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 7px 0;
-  border-bottom: 0;
-}
-.stats dt {
-  display: flex;
-  flex: 1;
-  align-items: baseline;
-  gap: 8px;
-  font-size: var(--t-body);
-  color: var(--soft);
-}
-.stats dt::after {
-  content: '';
-  flex: 1;
-  border-bottom: 1.5px dotted var(--line-hi);
-  transform: translateY(-3px);
-}
-.stats dd {
-  font-family: var(--font-display);
-  font-size: 20px;
-  font-weight: 560;
-  font-variation-settings:
-    var(--number-axes),
-    'opsz' 36;
-  font-variant-numeric: tabular-nums lining-nums;
-}
-.stats .hl {
-  margin-top: 6px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line-hi);
-}
-.stats .hl dt {
-  font-family: var(--font-display);
-  font-style: italic;
-  font-size: var(--t-lead);
-  color: var(--ink);
-}
-.stats .hl dt::after {
-  border-bottom-color: transparent;
-}
-.stats .hl dd {
-  font-size: 28px;
-  font-weight: 620;
-  font-variation-settings:
-    var(--number-axes),
-    'opsz' 72;
-}
-.final {
-  font-size: 72px;
-  font-weight: 600;
-  letter-spacing: -0.03em;
-  font-variation-settings:
-    'SOFT' 100,
-    'WONK' 0,
-    'opsz' 144;
-}
-/* buttons: Fraunces labels on inked blocks with a printed offset that presses in */
-button.big,
-button.ghost {
-  font-family: var(--font-display);
-  font-size: 19px;
-  letter-spacing: 0;
-  border-radius: 12px;
-}
-button.big {
-  font-weight: 600;
-  font-variation-settings:
-    'SOFT' 100,
-    'WONK' 1,
-    'opsz' 36;
-  box-shadow:
-    0 4px 0 rgba(0, 0, 0, 0.32),
-    0 12px 24px -12px rgba(var(--ink-current-rgb), 0.7),
-    inset 0 1px 0 rgba(255, 255, 255, 0.28);
-}
-button.big:active {
-  transform: translateY(3px);
-  box-shadow:
-    0 1px 0 rgba(0, 0, 0, 0.32),
-    inset 0 1px 0 rgba(255, 255, 255, 0.2);
-}
-button.ghost {
-  font-style: italic;
-  font-weight: 450;
-  font-size: var(--t-lead);
-  padding: 12px;
-}
-.best {
-  font-family: var(--font-display);
-  font-style: italic;
-  font-weight: 500;
-  font-size: 1em;
-}
-/* the title screen's Play button is the biggest call to action */
-.panel[data-panel='title'] button.big {
-  font-size: 1.3em;
-}
-/* intro card kicker: a pencil note, not a tracked label */
-#intro .i0 {
-  font-family: var(--font-display);
-  font-style: italic;
-  font-weight: 450;
-  font-size: var(--t-small);
-  letter-spacing: 0;
-  text-transform: none;
-}
-#intro .i1 {
-  font-size: 22px;
-  font-weight: 580;
-  font-variation-settings:
-    'SOFT' 100,
-    'WONK' 1,
-    'opsz' 48;
-}
-#toast .t2 {
-  font-family: var(--font-display);
-  font-style: italic;
-  font-weight: 420;
-}
-#toast .t2 b {
-  font-style: normal;
-  font-weight: 600;
-}
-
-/* ---------- saved run and reset ---------- */
-.runinfo {
-  margin: 8px 0 0;
-  min-height: 1em;
-  text-align: center;
-  font-family: var(--font-display);
-  font-style: italic;
-  font-size: 0.95em;
-  color: var(--soft);
-  font-variant-numeric: lining-nums;
-}
-.runinfo:empty {
-  display: none;
-}
-.panel[data-panel='title'].has-run .how,
-.panel[data-panel='title'].has-run .more {
-  display: none;
-}
-/* with the rules folded away, keep the wordmark and the Continue block
-   together in the middle of the board instead of pinned to its two ends */
-.panel[data-panel='title'].has-run {
-  justify-content: center;
-  gap: clamp(20px, calc(var(--bw) * 0.07), 36px);
-}
-#btn-new[hidden] {
-  display: none;
-}
-/* destructive, but muted: an outlined coral button, never the inked primary */
-button.danger {
-  display: block;
-  width: 100%;
-  margin: 10px 0 0;
-  padding: 12px;
-  font-family: var(--font-display);
-  font-size: var(--t-lead);
-  font-weight: 560;
-  color: var(--coral);
-  background: transparent;
-  border: 1.5px solid color-mix(in srgb, var(--coral) 45%, transparent);
-  border-radius: 12px;
-  cursor: pointer;
-  transition:
-    background 0.2s,
-    border-color 0.2s,
-    transform 0.15s var(--ease-out);
-}
-@media (hover: hover) {
-  button.danger:hover {
-    background: color-mix(in srgb, var(--coral) 10%, transparent);
-    border-color: var(--coral);
-  }
-}
-button.danger:active {
-  transform: scale(0.985);
-}
-/* the title's quiet reset link */
-button.linkish {
-  display: block;
-  margin: 12px auto 0;
-  padding: 4px 8px;
-  background: none;
-  border: 0;
-  font-family: var(--font-display);
-  font-style: italic;
-  font-size: var(--t-small);
-  color: var(--dim);
-  text-decoration: underline dotted;
-  text-underline-offset: 3px;
-  cursor: pointer;
-}
-@media (hover: hover) {
-  button.linkish:hover {
-    color: var(--coral);
   }
 }
 
@@ -1459,6 +1434,8 @@ button.linkish {
   --violet: #5c2272;
   --freeze: #2c6c94;
   --hard: #8a6312;
+  --prism: #6b2985;
+  --quickdry: #137050;
   --bouncy: #2e2a33;
   color-scheme: light;
 }
@@ -1480,10 +1457,22 @@ button.linkish {
 :root[data-theme='light'] button.icon {
   background: rgba(255, 252, 245, 0.7);
 }
+:root[data-theme='light'] button.btn-cb.on {
+  background: rgba(var(--ink-current-rgb), 0.14);
+  border-color: var(--ink-current);
+  color: var(--ink-current);
+}
 @media (hover: hover) {
   :root[data-theme='light'] button.icon:hover {
     background: #fff;
   }
+  :root[data-theme='light'] button.btn-cb.on:hover {
+    background: rgba(var(--ink-current-rgb), 0.22);
+  }
+}
+:root[data-theme='light'] #bay-labels .cancel-hint {
+  background: rgba(251, 248, 241, 0.94);
+  box-shadow: 0 6px 16px -6px rgba(40, 34, 28, 0.28);
 }
 /* text over the board: no glows; a paper-coloured outline keeps it legible on any ink */
 :root[data-theme='light'] .popup {
@@ -1556,16 +1545,6 @@ button.btn-theme .moon,
 :root[data-theme='light'] button.btn-theme .moon {
   display: block;
 }
-button.btn-theme svg path {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-}
-button.btn-theme .moon path {
-  fill: currentColor;
-  stroke: none;
-}
 .title-theme {
   position: absolute;
   top: 12px;
@@ -1573,7 +1552,7 @@ button.btn-theme .moon path {
   opacity: 1;
 }
 
-/* theme and sound toggles in the pause menu */
+/* theme, sound, and colorblind toggles in the pause menu */
 .pause-toggles {
   display: flex;
   justify-content: center;

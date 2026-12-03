@@ -80,7 +80,7 @@ export function trackDelta(a: number, b: number) {
 
 export function trackAt(s: number, out: TrackPos): TrackPos {
   s = wrapS(s);
-  let seg = SEGS[SEGS.length - 1];
+  let seg = SEGS[SEGS.length - 1]!;
   for (const g of SEGS) {
     if (s < g.s0 + g.len) {
       seg = g;

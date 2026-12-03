@@ -51,11 +51,19 @@ export class Grid {
    * blending the two colours.
    */
   layer = new Uint8Array(this.n);
+  /** 1 for non-border cells that have a newer non-border neighbour in the shader's seam/drip window. */
+  nearSeam = new Uint8Array(this.n);
   private strokes = 0;
 
   interior = (GW - 2 * BORDER) * (GH - 2 * BORDER);
   solidInterior = 0;
   wetList: number[] = [];
+  /** Incremented whenever solid territory topology or seams change. */
+  version = 0;
+  /** Time after which all reveal, flash, fade, eat, and drip animations have settled. */
+  activeUntil = -Infinity;
+  private dirty = true;
+  private lastPackTheme = '';
 
   private tag = new Uint32Array(this.n);
   private tag2 = new Uint32Array(this.n);
@@ -63,6 +71,10 @@ export class Grid {
   private queue = new Int32Array(this.n);
   private dist = new Int32Array(this.n);
   private cost = new Int32Array(this.n);
+  private downCost = new Int32Array(GW);
+  private bucketHead = new Int32Array(16);
+  private bucketCell = new Int32Array(this.n * 4);
+  private bucketNext = new Int32Array(this.n * 4);
 
   constructor() {
     this.reset();
@@ -83,9 +95,54 @@ export class Grid {
         this.layer[i] = 0;
       }
     }
+    this.nearSeam.fill(0);
     this.strokes = 0;
     this.solidInterior = 0;
     this.wetList.length = 0;
+    this.version++;
+    this.activeUntil = -Infinity;
+    this.dirty = true;
+  }
+
+  private bumpActive(until: number) {
+    if (until > this.activeUntil) this.activeUntil = until;
+  }
+
+  /**
+   * Recompute the per-cell seam/drip fast-path mask: 1 iff a non-border cell
+   * has a strictly newer non-border neighbour within dx in [-1..1], dy in [-5..1].
+   */
+  private recomputeSeams() {
+    const { state, layer, nearSeam } = this;
+    nearSeam.fill(0);
+    if (this.strokes <= 1 && this.wetList.length === 0) return;
+    const xEnd = GW - BORDER;
+    const yEnd = GH - BORDER;
+    for (let cy = BORDER; cy < yEnd; cy++) {
+      const row = cy * GW;
+      const qy0 = cy - 5 > BORDER ? cy - 5 : BORDER;
+      const qy1 = cy + 1 < yEnd - 1 ? cy + 1 : yEnd - 1;
+      for (let cx = BORDER; cx < xEnd; cx++) {
+        const i = row + cx;
+        if (state[i] === EMPTY) continue;
+        const own = layer[i] || 1;
+        const qx0 = cx - 1 > BORDER ? cx - 1 : BORDER;
+        const qx1 = cx + 1 < xEnd - 1 ? cx + 1 : xEnd - 1;
+        let found = 0;
+        for (let qy = qy0; qy <= qy1; qy++) {
+          const qrow = qy * GW;
+          for (let qx = qx0; qx <= qx1; qx++) {
+            const q = qrow + qx;
+            if (state[q] !== EMPTY && (layer[q] || 1) > own) {
+              found = 1;
+              break;
+            }
+          }
+          if (found) break;
+        }
+        nearSeam[i] = found;
+      }
+    }
   }
 
   private nextGen() {
@@ -109,9 +166,9 @@ export class Grid {
     return cy * GW + cx;
   }
 
-  stateAt(x: number, y: number) {
+  stateAt(x: number, y: number): number {
     const i = this.cellIndex(x, y);
-    return i < 0 ? SOLID : this.state[i];
+    return i < 0 ? SOLID : this.state[i]!;
   }
 
   cellCenter(i: number): [number, number] {
@@ -137,9 +194,10 @@ export class Grid {
     for (let cy = y0; cy <= y1; cy++) {
       for (let cx = x0; cx <= x1; cx++) {
         let s: number;
+        const idx = cy * GW + cx;
         if (cx < 0 || cy < 0 || cx >= GW || cy >= GH) s = SOLID;
-        else s = this.state[cy * GW + cx];
-        if (s === SOLID || (s === WET && (includeWet || this.wetAt[cy * GW + cx] <= curedBefore))) {
+        else s = this.state[idx]!;
+        if (s === SOLID || (s === WET && (includeWet || this.wetAt[idx]! <= curedBefore))) {
           const dx = x - (cx + 0.5) * CELL;
           const dy = y - (cy + 0.5) * CELL;
           const d = Math.sqrt(dx * dx + dy * dy);
@@ -176,7 +234,7 @@ export class Grid {
     for (let cy = y0; cy <= y1; cy++) {
       for (let cx = x0; cx <= x1; cx++) {
         const i = cy * GW + cx;
-        if (this.state[i] !== WET || this.wetAt[i] <= softAfter) continue;
+        if (this.state[i] !== WET || this.wetAt[i]! <= softAfter) continue;
         const dx = x - (cx + 0.5) * CELL;
         const dy = y - (cy + 0.5) * CELL;
         if (dx * dx + dy * dy < D * D) return true;
@@ -213,6 +271,9 @@ export class Grid {
     const x1 = Math.min(GW - 1, Math.floor((x + r) / CELL));
     const y0 = Math.max(0, Math.floor((y - r) / CELL));
     const y1 = Math.min(GH - 1, Math.floor((y + r) / CELL));
+    const newLayer = layerOf(this.strokes + 1);
+    const maxPx = GW - BORDER - 1;
+    const maxPy = GH - BORDER - 1;
     let added = 0;
     for (let cy = y0; cy <= y1; cy++) {
       for (let cx = x0; cx <= x1; cx++) {
@@ -223,11 +284,57 @@ export class Grid {
         if (dx * dx + dy * dy > r * r) continue;
         this.state[i] = WET;
         this.color[i] = colorIdx;
-        this.layer[i] = layerOf(this.strokes + 1);
+        this.layer[i] = newLayer;
         this.wetAt[i] = t;
         this.wetList.push(i);
+        const py0 = cy - 1 > BORDER ? cy - 1 : BORDER;
+        const py1 = cy + 5 < maxPy ? cy + 5 : maxPy;
+        const px0 = cx - 1 > BORDER ? cx - 1 : BORDER;
+        const px1 = cx + 1 < maxPx ? cx + 1 : maxPx;
+        for (let py = py0; py <= py1; py++) {
+          const prow = py * GW;
+          for (let px = px0; px <= px1; px++) {
+            const p = prow + px;
+            if (this.state[p] !== EMPTY && (this.layer[p] || 1) < newLayer) this.nearSeam[p] = 1;
+          }
+        }
         added++;
       }
+    }
+    if (added > 0) this.dirty = true;
+    return added;
+  }
+
+  /** Stamp dry solid ink in a disc directly. Only non-border EMPTY cells take ink. */
+  stampSolid(x: number, y: number, r: number, t: number, colorIdx: number): number {
+    const x0 = Math.max(BORDER, Math.floor((x - r) / CELL));
+    const x1 = Math.min(GW - BORDER - 1, Math.floor((x + r) / CELL));
+    const y0 = Math.max(BORDER, Math.floor((y - r) / CELL));
+    const y1 = Math.min(GH - BORDER - 1, Math.floor((y + r) / CELL));
+    const nextLayer = layerOf(this.strokes + 1);
+    let added = 0;
+    for (let cy = y0; cy <= y1; cy++) {
+      for (let cx = x0; cx <= x1; cx++) {
+        const i = cy * GW + cx;
+        if (this.state[i] !== EMPTY) continue;
+        const dx = x - (cx + 0.5) * CELL;
+        const dy = y - (cy + 0.5) * CELL;
+        if (dx * dx + dy * dy > r * r) continue;
+        this.state[i] = SOLID;
+        this.color[i] = colorIdx;
+        this.layer[i] = nextLayer;
+        this.revealAt[i] = t - 1;
+        this.flashAt[i] = t;
+        added++;
+      }
+    }
+    if (added > 0) {
+      this.strokes++;
+      this.solidInterior += added;
+      this.bumpActive(t + Math.max(0.2, 1.05, DRIP_SECONDS + 0.1));
+      this.recomputeSeams();
+      this.version++;
+      this.dirty = true;
     }
     return added;
   }
@@ -239,14 +346,16 @@ export class Grid {
    */
   breakWet(t: number, curedBefore = -Infinity): number[] {
     const splashed: number[] = [];
+    let hadCured = false;
     this.strokes++; // cured cells keep the stroke's layer
     for (const i of this.wetList) {
       if (this.state[i] !== WET) continue;
-      if (this.wetAt[i] <= curedBefore) {
+      if (this.wetAt[i]! <= curedBefore) {
         this.state[i] = SOLID;
         this.revealAt[i] = t - 1;
         this.flashAt[i] = -10;
         this.solidInterior++;
+        hadCured = true;
       } else {
         this.state[i] = EMPTY;
         this.fadeAt[i] = t;
@@ -254,12 +363,18 @@ export class Grid {
       }
     }
     this.wetList.length = 0;
+    if (hadCured) this.bumpActive(t - 1 + DRIP_SECONDS + 0.1);
+    if (splashed.length > 0) this.bumpActive(t + 0.5);
+    this.recomputeSeams();
+    this.version++;
+    this.dirty = true;
     return splashed;
   }
 
   /** The shot landed: wet ink hardens into territory. Returns the trail cells. */
   sealWet(t: number): number[] {
     const cells = this.wetList.slice();
+    let sealed = false;
     this.strokes++; // the capture that follows shares this stroke's layer
     for (const i of cells) {
       if (this.state[i] === WET) {
@@ -267,9 +382,14 @@ export class Grid {
         this.revealAt[i] = t - 1;
         this.flashAt[i] = t;
         this.solidInterior++;
+        sealed = true;
       }
     }
     this.wetList.length = 0;
+    if (sealed) this.bumpActive(t + Math.max(1.05, DRIP_SECONDS + 0.1));
+    this.recomputeSeams();
+    this.version++;
+    this.dirty = true;
     return cells;
   }
 
@@ -302,6 +422,12 @@ export class Grid {
         out.push(i);
       }
     }
+    if (out.length > 0) {
+      this.bumpActive(t + 0.4);
+      this.recomputeSeams();
+      this.version++;
+      this.dirty = true;
+    }
     return out;
   }
 
@@ -322,7 +448,7 @@ export class Grid {
    * cells is tagged, so inLastPocket() can ask who else shares it.
    */
   pocketSizeIn(state: Uint8Array, start: number, limit: number): number {
-    const { queue, tag } = this;
+    const { queue, tag, n } = this;
     if (start < 0 || state[start] !== EMPTY) return 0;
     const g = this.nextGen();
     this.lastPocket = g;
@@ -331,16 +457,35 @@ export class Grid {
     let qh = 0;
     let qt = 1;
     while (qh < qt && qt <= limit) {
-      const i = queue[qh++];
+      const i = queue[qh++]!;
       const cx = i % GW;
-      const nb0 = cx > 0 ? i - 1 : -1;
-      const nb1 = cx < GW - 1 ? i + 1 : -1;
-      const nb2 = i >= GW ? i - GW : -1;
-      const nb3 = i < this.n - GW ? i + GW : -1;
-      for (const j of [nb0, nb1, nb2, nb3]) {
-        if (j < 0 || state[j] !== EMPTY || tag[j] === g) continue;
-        tag[j] = g;
-        queue[qt++] = j;
+      if (cx > 0) {
+        const j = i - 1;
+        if (state[j] === EMPTY && tag[j] !== g) {
+          tag[j] = g;
+          queue[qt++] = j;
+        }
+      }
+      if (cx < GW - 1) {
+        const j = i + 1;
+        if (state[j] === EMPTY && tag[j] !== g) {
+          tag[j] = g;
+          queue[qt++] = j;
+        }
+      }
+      if (i >= GW) {
+        const j = i - GW;
+        if (state[j] === EMPTY && tag[j] !== g) {
+          tag[j] = g;
+          queue[qt++] = j;
+        }
+      }
+      if (i < n - GW) {
+        const j = i + GW;
+        if (state[j] === EMPTY && tag[j] !== g) {
+          tag[j] = g;
+          queue[qt++] = j;
+        }
       }
     }
     return qt;
@@ -352,7 +497,7 @@ export class Grid {
    * cell grows with its distance from the trail so the colour pours out of
    * the freshly sealed line.
    */
-  capture(seeds: number[], trail: number[], t: number, colorIdx: number): CaptureResult {
+  capture(seeds: number[], trail: number[], t: number, colorIdx: number, randFn: () => number = Math.random): CaptureResult {
     const { state, queue, dist, tag, tag2 } = this;
     const reach = this.nextGen();
     let qh = 0;
@@ -364,7 +509,7 @@ export class Grid {
       }
     }
     while (qh < qt) {
-      const i = queue[qh++];
+      const i = queue[qh++]!;
       const cx = i % GW;
       if (cx > 0) qt = this.visit(i - 1, reach, qt);
       if (cx < GW - 1) qt = this.visit(i + 1, reach, qt);
@@ -394,7 +539,7 @@ export class Grid {
     // Any captured pocket not touching the trail pours from its own rim.
     qh = qt = 0;
     for (let i = 0; i < this.n; i++) {
-      if (tag[i] === cap && dist[i] < 0 && this.hasSolidNeighbour(i)) {
+      if (tag[i] === cap && dist[i]! < 0 && this.hasSolidNeighbour(i)) {
         dist[i] = 0;
         queue[qt++] = i;
       }
@@ -413,14 +558,34 @@ export class Grid {
       let sx = 0;
       let sy = 0;
       while (h < tl) {
-        const i = queue[h++];
+        const i = queue[h++]!;
         const cx = i % GW;
         const cy = (i / GW) | 0;
         sx += cx;
         sy += cy;
-        const nb = [cx > 0 ? i - 1 : -1, cx < GW - 1 ? i + 1 : -1, cy > 0 ? i - GW : -1, cy < GH - 1 ? i + GW : -1];
-        for (const j of nb) {
-          if (j < 0) continue;
+        if (cx > 0) {
+          const j = i - 1;
+          if (tag[j] === cap && tag2[j] !== done) {
+            tag2[j] = done;
+            queue[tl++] = j;
+          }
+        }
+        if (cx < GW - 1) {
+          const j = i + 1;
+          if (tag[j] === cap && tag2[j] !== done) {
+            tag2[j] = done;
+            queue[tl++] = j;
+          }
+        }
+        if (cy > 0) {
+          const j = i - GW;
+          if (tag[j] === cap && tag2[j] !== done) {
+            tag2[j] = done;
+            queue[tl++] = j;
+          }
+        }
+        if (cy < GH - 1) {
+          const j = i + GW;
           if (tag[j] === cap && tag2[j] !== done) {
             tag2[j] = done;
             queue[tl++] = j;
@@ -438,19 +603,20 @@ export class Grid {
     const entry: number[] = [];
     for (let i = 0; i < this.n; i++) {
       if (tag[i] !== cap) continue;
-      if (dist[i] > maxDist) maxDist = dist[i];
+      const di = dist[i]!;
+      if (di > maxDist) maxDist = di;
       // next to the ribbon, or a rim-seeded pocket's top edge
-      if (dist[i] === 1 || (dist[i] === 0 && i >= GW && state[i - GW] !== EMPTY)) entry.push(i);
+      if (di === 1 || (di === 0 && i >= GW && state[i - GW] !== EMPTY)) entry.push(i);
     }
-    if (entry.length === 0) for (let i = 0; i < this.n; i++) if (tag[i] === cap && dist[i] <= 1) entry.push(i);
-    const maxCost = this.pour(entry, (i) => tag[i] === cap);
+    if (entry.length === 0) for (let i = 0; i < this.n; i++) if (tag[i] === cap && dist[i]! <= 1) entry.push(i);
+    const maxCost = this.pour(entry, (i) => tag[i] === cap, randFn);
     const k = maxCost > 0 ? maxDist / maxCost : 0;
 
     // Commit.
     let maxReveal = 0;
     for (let i = 0; i < this.n; i++) {
       if (tag[i] !== cap) continue;
-      const d = Math.max(0, this.cost[i] * k);
+      const d = Math.max(0, this.cost[i]! * k);
       const delay = 0.04 + Math.pow(d, 0.88) * REVEAL_PER_CELL;
       state[i] = SOLID;
       this.color[i] = colorIdx;
@@ -460,6 +626,10 @@ export class Grid {
       if (delay > maxReveal) maxReveal = delay;
     }
     this.solidInterior += total;
+    this.bumpActive(t + maxReveal + Math.max(0.2, 1.05, DRIP_SECONDS + 0.1));
+    this.recomputeSeams();
+    this.version++;
+    this.dirty = true;
     return { regions, total, revealDuration: maxReveal };
   }
 
@@ -467,19 +637,19 @@ export class Grid {
    * Level clear: every remaining open cell is flooded by the colours of the
    * territory around it, spreading outward like ink bleeding through paper.
    */
-  fillAll(t: number, fallbackColor: number): number {
-    const { state, queue, dist, color } = this;
+  fillAll(t: number, fallbackColor: number, randFn: () => number = Math.random): number {
+    const { state, queue, dist, color, tag, n } = this;
     const g = this.nextGen();
     const top = layerOf(++this.strokes); // the clearing flood pours over everything
     let qt = 0;
-    for (let i = 0; i < this.n; i++) {
+    for (let i = 0; i < n; i++) {
       if (state[i] === SOLID && color[i] !== 0 && this.hasEmptyNeighbour(i)) {
         dist[i] = 0;
         queue[qt++] = i;
       }
     }
     if (qt === 0) {
-      for (let i = 0; i < this.n; i++) {
+      for (let i = 0; i < n; i++) {
         if (state[i] === SOLID && this.hasEmptyNeighbour(i)) {
           color[i] = fallbackColor;
           dist[i] = 0;
@@ -490,40 +660,84 @@ export class Grid {
     let qh = 0;
     let filled = 0;
     while (qh < qt) {
-      const i = queue[qh++];
+      const i = queue[qh++]!;
       const cx = i % GW;
-      const nb = [cx > 0 ? i - 1 : -1, cx < GW - 1 ? i + 1 : -1, i >= GW ? i - GW : -1, i < this.n - GW ? i + GW : -1];
-      for (const j of nb) {
-        if (j < 0 || state[j] !== EMPTY || this.tag[j] === g) continue;
-        this.tag[j] = g;
-        dist[j] = dist[i] + 1;
-        color[j] = color[i];
-        queue[qt++] = j;
+      const nextDist = dist[i]! + 1;
+      const ci = color[i]!;
+      if (cx > 0) {
+        const j = i - 1;
+        if (state[j] === EMPTY && tag[j] !== g) {
+          tag[j] = g;
+          dist[j] = nextDist;
+          color[j] = ci;
+          queue[qt++] = j;
+        }
+      }
+      if (cx < GW - 1) {
+        const j = i + 1;
+        if (state[j] === EMPTY && tag[j] !== g) {
+          tag[j] = g;
+          dist[j] = nextDist;
+          color[j] = ci;
+          queue[qt++] = j;
+        }
+      }
+      if (i >= GW) {
+        const j = i - GW;
+        if (state[j] === EMPTY && tag[j] !== g) {
+          tag[j] = g;
+          dist[j] = nextDist;
+          color[j] = ci;
+          queue[qt++] = j;
+        }
+      }
+      if (i < n - GW) {
+        const j = i + GW;
+        if (state[j] === EMPTY && tag[j] !== g) {
+          tag[j] = g;
+          dist[j] = nextDist;
+          color[j] = ci;
+          queue[qt++] = j;
+        }
       }
     }
     // the flood pours down too (same pacing as the old radial spread)
     let maxDist = 0;
     const entry: number[] = [];
     for (let k = 0; k < qt; k++) {
-      const i = queue[k];
+      const i = queue[k]!;
       if (state[i] !== EMPTY) continue;
-      if (dist[i] > maxDist) maxDist = dist[i];
-      if (dist[i] === 1 && i >= GW && state[i - GW] !== EMPTY) entry.push(i);
+      const di = dist[i]!;
+      if (di > maxDist) maxDist = di;
+      if (di === 1 && i >= GW && state[i - GW] !== EMPTY) entry.push(i);
     }
-    if (entry.length === 0) for (let k = 0; k < qt; k++) if (state[queue[k]] === EMPTY && dist[queue[k]] === 1) entry.push(queue[k]);
-    const maxCost = this.pour(entry, (i) => this.tag[i] === g && state[i] === EMPTY);
+    if (entry.length === 0) {
+      for (let k = 0; k < qt; k++) {
+        const i = queue[k]!;
+        if (state[i] === EMPTY && dist[i] === 1) entry.push(i);
+      }
+    }
+    const maxCost = this.pour(entry, (i) => tag[i] === g && state[i] === EMPTY, randFn);
     const scale = maxCost > 0 ? maxDist / maxCost : 0;
+    let maxDelay = 0;
     for (let k = 0; k < qt; k++) {
-      const i = queue[k];
+      const i = queue[k]!;
       if (state[i] !== EMPTY) continue;
       state[i] = SOLID;
       this.layer[i] = top;
-      const delay = 0.05 + Math.pow(this.cost[i] * scale, 0.9) * REVEAL_PER_CELL * 1.2;
+      const delay = 0.05 + Math.pow(this.cost[i]! * scale, 0.9) * REVEAL_PER_CELL * 1.2;
       this.revealAt[i] = t + delay;
       this.flashAt[i] = t + delay;
+      if (delay > maxDelay) maxDelay = delay;
       filled++;
     }
-    this.solidInterior += filled;
+    if (filled > 0) {
+      this.solidInterior += filled;
+      this.bumpActive(t + maxDelay + Math.max(0.2, 1.05, DRIP_SECONDS + 0.1));
+      this.recomputeSeams();
+      this.version++;
+      this.dirty = true;
+    }
     return filled;
   }
 
@@ -535,50 +749,102 @@ export class Grid {
    * along x (a wavy leading edge), and a few columns are cheaper still: drips
    * that run ahead of the front. Unreached cells get the largest cost.
    */
-  pour(seeds: number[], inside: (i: number) => boolean): number {
-    const cost = this.cost;
+  pour(seeds: number[], inside: (i: number) => boolean, randFn: () => number = Math.random): number {
+    const { cost, downCost, bucketHead, bucketCell, bucketNext, n } = this;
     const UNSET = 0x3fffffff;
     const SIDE = 7;
     const UP = 15;
-    const ph = Math.random() * 100;
-    const down = new Int32Array(GW);
+    const ph = randFn() * 100;
     for (let x = 0; x < GW; x++) {
       const wave = 0.5 + 0.5 * Math.sin(x * 0.31 + ph) * Math.sin(x * 0.11 + ph * 1.7);
-      down[x] = 3 + Math.round(wave * 3);
-      if (Math.random() < 0.06) down[x] = 2; // a drip
+      downCost[x] = 3 + Math.round(wave * 3);
+      if (randFn() < 0.06) downCost[x] = 2; // a drip
     }
-    for (let i = 0; i < this.n; i++) if (inside(i)) cost[i] = UNSET;
-    const start: number[] = [];
-    for (const i of seeds) {
+    for (let i = 0; i < n; i++) if (inside(i)) cost[i] = UNSET;
+    bucketHead.fill(-1);
+    let poolPtr = 0;
+    let remaining = 0;
+    for (let s = 0; s < seeds.length; s++) {
+      const i = seeds[s]!;
       if (!inside(i) || cost[i] === 0) continue;
       cost[i] = 0;
-      start.push(i);
+      bucketCell[poolPtr] = i;
+      bucketNext[poolPtr] = bucketHead[0]!;
+      bucketHead[0] = poolPtr++;
+      remaining++;
     }
-    const buckets: number[][] = [start];
     let maxCost = 0;
-    for (let c = 0; c < buckets.length; c++) {
-      const b = buckets[c];
-      if (!b) continue;
-      for (let k = 0; k < b.length; k++) {
-        const i = b[k];
+    for (let c = 0; remaining > 0; c++) {
+      const slot = c & 15;
+      let node = bucketHead[slot]!;
+      if (node < 0) continue;
+      bucketHead[slot] = -1;
+      while (node >= 0) {
+        const i = bucketCell[node]!;
+        node = bucketNext[node]!;
+        remaining--;
         if (cost[i] !== c) continue; // stale entry
         if (c > maxCost) maxCost = c;
         const cx = i % GW;
-        const relax = (j: number, w: number) => {
-          if (!inside(j)) return;
-          const nc = c + w;
-          if (nc < cost[j]) {
-            cost[j] = nc;
-            (buckets[nc] ??= []).push(j);
+        if (i < n - GW) {
+          const j = i + GW;
+          if (inside(j)) {
+            const nc = c + downCost[cx]!;
+            if (nc < cost[j]!) {
+              cost[j] = nc;
+              const ns = nc & 15;
+              bucketCell[poolPtr] = j;
+              bucketNext[poolPtr] = bucketHead[ns]!;
+              bucketHead[ns] = poolPtr++;
+              remaining++;
+            }
           }
-        };
-        if (i < this.n - GW) relax(i + GW, down[cx]);
-        if (cx > 0) relax(i - 1, SIDE);
-        if (cx < GW - 1) relax(i + 1, SIDE);
-        if (i >= GW) relax(i - GW, UP);
+        }
+        if (cx > 0) {
+          const j = i - 1;
+          if (inside(j)) {
+            const nc = c + SIDE;
+            if (nc < cost[j]!) {
+              cost[j] = nc;
+              const ns = nc & 15;
+              bucketCell[poolPtr] = j;
+              bucketNext[poolPtr] = bucketHead[ns]!;
+              bucketHead[ns] = poolPtr++;
+              remaining++;
+            }
+          }
+        }
+        if (cx < GW - 1) {
+          const j = i + 1;
+          if (inside(j)) {
+            const nc = c + SIDE;
+            if (nc < cost[j]!) {
+              cost[j] = nc;
+              const ns = nc & 15;
+              bucketCell[poolPtr] = j;
+              bucketNext[poolPtr] = bucketHead[ns]!;
+              bucketHead[ns] = poolPtr++;
+              remaining++;
+            }
+          }
+        }
+        if (i >= GW) {
+          const j = i - GW;
+          if (inside(j)) {
+            const nc = c + UP;
+            if (nc < cost[j]!) {
+              cost[j] = nc;
+              const ns = nc & 15;
+              bucketCell[poolPtr] = j;
+              bucketNext[poolPtr] = bucketHead[ns]!;
+              bucketHead[ns] = poolPtr++;
+              remaining++;
+            }
+          }
+        }
       }
     }
-    for (let i = 0; i < this.n; i++) if (inside(i) && cost[i] === UNSET) cost[i] = maxCost;
+    for (let i = 0; i < n; i++) if (inside(i) && cost[i] === UNSET) cost[i] = maxCost;
     return maxCost;
   }
 
@@ -593,22 +859,22 @@ export class Grid {
   private distBfs(qh: number, qt: number, cap: number) {
     const { queue, dist, tag } = this;
     while (qh < qt) {
-      const i = queue[qh++];
+      const i = queue[qh++]!;
       const cx = i % GW;
-      const d = dist[i] + 1;
-      if (cx > 0 && tag[i - 1] === cap && dist[i - 1] < 0) {
+      const d = dist[i]! + 1;
+      if (cx > 0 && tag[i - 1] === cap && dist[i - 1]! < 0) {
         dist[i - 1] = d;
         queue[qt++] = i - 1;
       }
-      if (cx < GW - 1 && tag[i + 1] === cap && dist[i + 1] < 0) {
+      if (cx < GW - 1 && tag[i + 1] === cap && dist[i + 1]! < 0) {
         dist[i + 1] = d;
         queue[qt++] = i + 1;
       }
-      if (i >= GW && tag[i - GW] === cap && dist[i - GW] < 0) {
+      if (i >= GW && tag[i - GW] === cap && dist[i - GW]! < 0) {
         dist[i - GW] = d;
         queue[qt++] = i - GW;
       }
-      if (i < this.n - GW && tag[i + GW] === cap && dist[i + GW] < 0) {
+      if (i < this.n - GW && tag[i + GW] === cap && dist[i + GW]! < 0) {
         dist[i + GW] = d;
         queue[qt++] = i + GW;
       }
@@ -665,39 +931,51 @@ export class Grid {
     return null;
   }
 
+  /** True if the GPU field/colour textures need re-packing at time `t`. */
+  needsPack(t: number, themeKey = ''): boolean {
+    return this.dirty || themeKey !== this.lastPackTheme || this.wetList.length > 0 || t <= this.activeUntil;
+  }
+
   /**
    * Pack the grid into two RGBA8 textures for the territory shader.
    * field: R = solid coverage, G = wet ink, B = fresh flash,
-   *        A = how far this cell's ink has crept and dripped (0..1 over DRIP_SECONDS)
-   * color: palette colour, A = paint layer (0 = no colour, 1..254 = stroke order)
+   *        A = (drip7 << 1) | nearSeamBit, where drip7 (0..127) tracks creep/drip
+   *        progress over DRIP_SECONDS and bit 0 flags cells near a newer-layer seam.
+   * color: palette colour, A = paint layer (0 = no colour, 1..254 = stroke order, 255 = border)
    */
-  pack(t: number, field: Uint8Array, col: Uint8Array) {
-    const { state, revealAt, wetAt, fadeAt, flashAt, eatenAt, color, layer } = this;
+  pack(t: number, field: Uint8Array, col: Uint8Array, themeKey = '', cureTime = INK_CURE_TIME) {
+    const { state, revealAt, wetAt, fadeAt, flashAt, eatenAt, color, layer, nearSeam } = this;
+    const cureBlend = Math.min(INK_CURE_BLEND, cureTime);
     for (let i = 0, o = 0; i < this.n; i++, o += 4) {
       const s = state[i];
       let solid = 0;
       let wet = 0;
       let flash = 0;
       if (s === SOLID) {
-        const a = (t - revealAt[i]) / 0.16;
+        const a = (t - revealAt[i]!) / 0.16;
         solid = a <= 0 ? 0 : a >= 1 ? 1 : a;
-        const f = t - flashAt[i];
+        const f = t - flashAt[i]!;
         if (f >= 0 && f < 1) flash = (1 - f) * (1 - f);
       } else if (s === WET) {
-        const age = t - wetAt[i];
+        const age = t - wetAt[i]!;
         const a = age / 0.06;
         wet = a <= 0 ? 0 : a >= 1 ? 1 : a;
         // curing: crossfade from glossy wet ink to dried territory
-        const k = (age - (INK_CURE_TIME - INK_CURE_BLEND)) / INK_CURE_BLEND;
-        if (k > 0) {
-          const c = k >= 1 ? 1 : k * k * (3 - 2 * k);
-          solid = c;
-          wet *= 1 - c;
+        if (cureBlend <= 0) {
+          solid = 1;
+          wet = 0;
+        } else {
+          const k = (age - (cureTime - cureBlend)) / cureBlend;
+          if (k > 0) {
+            const c = k >= 1 ? 1 : k * k * (3 - 2 * k);
+            solid = c;
+            wet *= 1 - c;
+          }
         }
       } else {
-        const f = t - fadeAt[i];
+        const f = t - fadeAt[i]!;
         if (f >= 0 && f < 0.45) wet = 1 - f / 0.45;
-        const e = t - eatenAt[i];
+        const e = t - eatenAt[i]!;
         if (e >= 0 && e < 0.35) solid = 1 - e / 0.35;
       }
       field[o] = (solid * 255) | 0;
@@ -706,12 +984,13 @@ export class Grid {
       let drip = 0;
       if (s === SOLID) {
         // creep from when the ink actually landed (a sealed ribbon is revealed early, but flashes on landing)
-        const age = t - Math.max(revealAt[i], flashAt[i]);
+        const age = t - Math.max(revealAt[i]!, flashAt[i]!);
         drip = age <= 0 ? 0 : age >= DRIP_SECONDS ? 1 : age / DRIP_SECONDS;
       }
-      field[o + 3] = (drip * 255) | 0;
+      const drip7 = Math.min(127, (drip * 127) | 0);
+      field[o + 3] = (drip7 << 1) | (nearSeam[i] ? 1 : 0);
       if (solid > 0 || wet > 0) {
-        const c = PALETTE[color[i]];
+        const c = PALETTE[color[i]!] ?? PALETTE[0]!;
         col[o] = (c[0] * 255) | 0;
         col[o + 1] = (c[1] * 255) | 0;
         col[o + 2] = (c[2] * 255) | 0;
@@ -721,5 +1000,7 @@ export class Grid {
         col[o] = col[o + 1] = col[o + 2] = col[o + 3] = 0;
       }
     }
+    this.lastPackTheme = themeKey;
+    if (t > this.activeUntil && this.wetList.length === 0) this.dirty = false;
   }
 }

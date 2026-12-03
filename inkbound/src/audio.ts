@@ -8,7 +8,7 @@ const ROOT = 293.66; // D4
 function note(step: number) {
   const oct = Math.floor(step / SCALE.length);
   const deg = ((step % SCALE.length) + SCALE.length) % SCALE.length;
-  return ROOT * Math.pow(2, oct + SCALE[deg] / 12);
+  return ROOT * Math.pow(2, oct + (SCALE[deg] ?? 0) / 12);
 }
 
 export class Sound {
@@ -17,6 +17,10 @@ export class Sound {
   private dry!: GainNode;
   private verb!: GainNode;
   private noiseBuf!: AudioBuffer;
+  private padGain: GainNode | null = null;
+  private padFilter: BiquadFilterNode | null = null;
+  private lastPadGain = 0;
+  private lastPadFreq = 280;
   muted = false;
 
   /** `muted` comes from the save; main.ts persists changes. */
@@ -27,7 +31,7 @@ export class Sound {
   /** Must be called from a user gesture. */
   unlock() {
     if (this.ctx) {
-      if (this.ctx.state === 'suspended') void this.ctx.resume();
+      if (this.ctx.state !== 'running') void this.ctx.resume().catch(() => {});
       return;
     }
     const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -52,10 +56,50 @@ export class Sound {
     this.verb.gain.value = 0.55;
     this.verb.connect(conv).connect(this.master);
 
+    // Warm, subtle adaptive ambient pad (silent until setMood activates it).
+    this.padFilter = ctx.createBiquadFilter();
+    this.padFilter.type = 'lowpass';
+    this.padFilter.frequency.value = 280;
+    this.padFilter.Q.value = 0.7;
+    this.padGain = ctx.createGain();
+    this.padGain.gain.value = 0;
+    this.padFilter.connect(this.padGain).connect(this.master);
+
+    const padLo = ctx.createOscillator();
+    padLo.type = 'triangle';
+    padLo.frequency.value = note(-5); // D3
+    padLo.detune.value = -4;
+    padLo.connect(this.padFilter);
+    padLo.start();
+
+    const padHi = ctx.createOscillator();
+    padHi.type = 'sine';
+    padHi.frequency.value = note(-2); // A3
+    padHi.detune.value = 4;
+    padHi.connect(this.padFilter);
+    padHi.start();
+
     const len = ctx.sampleRate;
     this.noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
     const d = this.noiseBuf.getChannelData(0);
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+  }
+
+  /** Smoothly adapts the ambient bed to gameplay state, fill progress, and freeze. */
+  setMood(active: boolean, fillFraction: number, frozen: boolean) {
+    if (!this.ctx || !this.padGain || !this.padFilter) return;
+    const now = this.ctx.currentTime;
+    const fill = Math.max(0, Math.min(1, Number.isFinite(fillFraction) ? fillFraction : 0));
+    const targetGain = !active || this.muted || !this.ok() ? 0 : 0.025 + fill * 0.02;
+    const targetFreq = frozen ? 200 : 280 + fill * 620;
+    if (Math.abs(targetGain - this.lastPadGain) > 0.0005) {
+      this.lastPadGain = targetGain;
+      this.padGain.gain.setTargetAtTime(targetGain, now, 0.12);
+    }
+    if (Math.abs(targetFreq - this.lastPadFreq) > 3) {
+      this.lastPadFreq = targetFreq;
+      this.padFilter.frequency.setTargetAtTime(targetFreq, now, 0.15);
+    }
   }
 
   toggleMute() {
@@ -103,8 +147,9 @@ export class Sound {
     g.gain.exponentialRampToValueAtTime(peak, t0 + att);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
     let node: AudioNode = o;
+    let f: BiquadFilterNode | null = null;
     if (opts.cutoff) {
-      const f = ctx.createBiquadFilter();
+      f = ctx.createBiquadFilter();
       f.type = 'lowpass';
       f.frequency.value = opts.cutoff;
       node.connect(f);
@@ -115,11 +160,17 @@ export class Sound {
     const vs = ctx.createGain();
     vs.gain.value = opts.verb ?? 0.4;
     g.connect(vs).connect(this.verb);
+    o.onended = () => {
+      o.disconnect();
+      f?.disconnect();
+      g.disconnect();
+      vs.disconnect();
+    };
     o.start(t0);
     o.stop(t0 + dur + 0.05);
   }
 
-  private noise(when: number, dur: number, gain: number, f0: number, f1: number, q = 1, type: BiquadFilterType = 'bandpass') {
+  private noise(when: number, dur: number, gain: number, f0: number, f1: number, q = 1, type: BiquadFilterType = 'bandpass', verb = 0.3) {
     const ctx = this.ctx!;
     const t0 = ctx.currentTime + when;
     const src = ctx.createBufferSource();
@@ -131,14 +182,21 @@ export class Sound {
     f.frequency.setValueAtTime(f0, t0);
     f.frequency.exponentialRampToValueAtTime(f1, t0 + dur);
     const g = ctx.createGain();
+    const att = Math.min(0.01, dur * 0.3);
     g.gain.setValueAtTime(0.0001, t0);
-    g.gain.exponentialRampToValueAtTime(gain, t0 + 0.01);
+    g.gain.exponentialRampToValueAtTime(gain, t0 + att);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
     src.connect(f).connect(g);
     g.connect(this.dry);
-    const vs = this.ctx!.createGain();
-    vs.gain.value = 0.3;
+    const vs = ctx.createGain();
+    vs.gain.value = verb;
     g.connect(vs).connect(this.verb);
+    src.onended = () => {
+      src.disconnect();
+      f.disconnect();
+      g.disconnect();
+      vs.disconnect();
+    };
     src.start(t0, Math.random() * 0.5);
     src.stop(t0 + dur + 0.05);
   }
@@ -183,9 +241,10 @@ export class Sound {
     this.tone(note(12), 0.03, 0.4, { gain: 0.07, verb: 0.8 });
   }
 
-  capture(cells: number, reveal: number, pops: number) {
+  capture(cells: number, reveal: number, pops: number, combo = 1) {
     if (!this.ok()) return;
     const size = Math.min(1, Math.sqrt(cells) / 110);
+    const comboShift = Math.max(0, Math.min(combo - 1, 5));
     // deep liquid "whump"
     this.tone(120 + size * 30, 0, 0.6, { gain: 0.22 + size * 0.15, slide: 0.5, verb: 0.3 });
     this.noise(0, 0.5, 0.08 + size * 0.08, 900, 160, 0.8, 'lowpass');
@@ -194,7 +253,7 @@ export class Sound {
     const span = Math.max(0.25, Math.min(reveal, 1.6));
     for (let i = 0; i < notes; i++) {
       const when = 0.04 + (i / notes) * span;
-      const f = note(5 + i + (pops > 0 ? 2 : 0));
+      const f = note(5 + i + (pops > 0 ? 2 : 0) + comboShift);
       this.tone(f, when, 0.7, { gain: 0.07, verb: 0.9, attack: 0.01 });
       this.tone(f * 2, when, 0.35, { gain: 0.025, verb: 0.9, attack: 0.01 });
     }
@@ -218,9 +277,10 @@ export class Sound {
     this.tone(note(14), 0.22, 0.4, { gain: 0.06, verb: 0.8 });
   }
 
-  wispPop(i: number) {
+  wispPop(i: number, combo = 1) {
     if (!this.ok()) return;
-    const f = note(7 + i * 2);
+    const step = i + Math.max(0, Math.min(combo - 1, 5)) * 2;
+    const f = note(7 + step);
     this.tone(f, 0, 0.6, { gain: 0.12, verb: 0.9 });
     this.noise(0, 0.15, 0.08, 4000, 1500, 1.5);
   }
@@ -249,12 +309,59 @@ export class Sound {
 
   power(kind: string) {
     if (!this.ok()) return;
+    if (kind === 'prism') {
+      // shimmering crystalline chord
+      [0, 2, 4, 7, 9].forEach((s, i) => {
+        const f = note(10 + s);
+        this.tone(f, i * 0.035, 0.75, { gain: 0.065, verb: 1, type: 'sine', detune: (i - 2) * 3 });
+        this.tone(f * 2, i * 0.035 + 0.015, 0.45, { gain: 0.025, verb: 1, type: 'triangle' });
+      });
+      this.noise(0, 0.35, 0.04, 7000, 3500, 2.5, 'highpass');
+      return;
+    }
+    if (kind === 'quickdry') {
+      // crisp warm snap
+      this.noise(0, 0.09, 0.13, 3600, 1100, 2.2, 'bandpass');
+      this.tone(360, 0, 0.18, { type: 'triangle', gain: 0.14, slide: 1.55, cutoff: 2400, verb: 0.35 });
+      [0, 3, 5].forEach((s, i) =>
+        this.tone(note(8 + s), 0.02 + i * 0.03, 0.35, { type: 'triangle', gain: 0.07, cutoff: 2800, verb: 0.55 }),
+      );
+      return;
+    }
+    if (kind === 'blot') {
+      // deep juicy plop
+      this.tone(135, 0, 0.36, { type: 'sine', gain: 0.24, slide: 2.1, verb: 0.45 });
+      this.tone(270, 0.04, 0.42, { type: 'triangle', gain: 0.11, slide: 0.52, cutoff: 1100, verb: 0.55 });
+      this.noise(0, 0.22, 0.1, 1100, 260, 1.2, 'lowpass');
+      this.tone(note(5), 0.06, 0.5, { gain: 0.07, verb: 0.75 });
+      return;
+    }
     if (kind === 'freeze') {
       // glassy downward sweep
       this.tone(1800, 0, 0.9, { gain: 0.07, slide: 0.35, verb: 1, type: 'triangle' });
       this.noise(0, 0.6, 0.06, 8000, 2500, 3, 'highpass');
     }
     [0, 2, 4, 7].forEach((s, i) => this.tone(note(10 + s), i * 0.05, 0.6, { gain: 0.07, verb: 0.9 }));
+  }
+
+  private lastSlide = 0;
+  /** Soft filtered brush/slosh noise when the ink drop slides fast along the rail. */
+  slide(speedNorm: number) {
+    if (!this.ok() || this.ctx!.currentTime - this.lastSlide < 0.12) return;
+    const s = Math.max(0, Math.min(1, Number.isFinite(speedNorm) ? speedNorm : 0));
+    if (s < 0.05) return;
+    this.lastSlide = this.ctx!.currentTime;
+    this.noise(0, 0.09 + s * 0.05, 0.012 + s * 0.028, 700 + s * 1700, 420 + s * 950, 1.6, 'bandpass', 0.18);
+  }
+
+  /** Subtle bright harmonic sparkle when a bank/deflection bonus hits. */
+  trick() {
+    if (!this.ok()) return;
+    const f0 = note(12);
+    const f1 = note(15);
+    this.tone(f0, 0, 0.24, { type: 'sine', gain: 0.075, verb: 0.85, attack: 0.004 });
+    this.tone(f1, 0.045, 0.36, { type: 'triangle', gain: 0.06, verb: 0.95, attack: 0.004 });
+    this.tone(f1 * 2, 0.06, 0.28, { type: 'sine', gain: 0.025, verb: 1, attack: 0.004 });
   }
 
   private lastBite = 0;

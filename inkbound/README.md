@@ -25,7 +25,7 @@ mostly deals colors that wisps on the board are wearing.
   heading, and they stretch as they travel. Hunters are spiky and scowl; eaters have
   a chomping mouth.
 - **Power orbs** are **gold rounded-diamond tokens** with an icon (snowflake, diamond,
-  drop). They bob gently and never wear an ink color.
+  drop, prism, bolt, blot). They bob gently and never wear an ink color.
 - **Pegs, bumpers, drifters and spinners** are flat and inert, with no eyes and no glow
   until a shot strikes them. Drifting pegs show their path as a dotted track.
 
@@ -41,6 +41,13 @@ npm run preview  # serve the production build
 npm test         # unit tests + a headless gameplay simulation
 ```
 
+### Modes, Accessibility & Sharing
+
+- **Daily Ink**: a seeded daily challenge where everyone gets the same deterministic sequence of boards for the day, with its own saved daily best.
+- **Save artwork**: export your finished ink canvas from the level-clear or game-over screen as an image.
+- **Colorblind mode**: adds distinct visual markers alongside ink colors so matching wisps and loaded ink never relies on hue alone.
+- **Offline PWA**: installable as a standalone app (`manifest.webmanifest` + cache-first `sw.js` service worker) so it plays offline after the first visit.
+
 ### Saving
 
 Progress is saved in the browser (one versioned `localStorage` key, `inkbound.save.v1`):
@@ -49,8 +56,8 @@ Progress is saved in the browser (one versioned `localStorage` key, `inkbound.sa
   quitting to the menu) the title offers **Continue · Level N**, which replays that level
   fresh with the same score, drops and hard-ink charges. **New game** starts over. A
   finished run (game over) clears it.
-- **Records**: best score and furthest level reached, shown on the title screen.
-- **Settings**: light/dark theme and sound.
+- **Records**: best score, Daily Ink record, and furthest level reached, shown on the title screen.
+- **Settings**: light/dark theme, colorblind mode, and sound.
 
 **Reset progress** (in the pause menu, and a small link on the title screen) asks for
 confirmation, then erases all of it: theme back to the system default, sound on. If the
@@ -59,13 +66,13 @@ doesn't remember anything between visits.
 
 ### Controls
 
-| Action         | Mouse / keyboard                                                                                                                                                  | Touch                              |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| Aim            | move the mouse                                                                                                                                                    | drag on the board                  |
-| Fire           | left click                                                                                                                                                        | release                            |
-| Swap ink color | right click or `Space`                                                                                                                                            | tap **NEXT**                       |
-| Move launcher  | drag it, click off the board, or hold `A`/`D` (or arrows): starts slow, speeds up, stops dead on release; tap for a small exact step; hold `Shift` for fine moves | drag it, or drag in the bottom bay |
-| Pause / mute   | `P` or `Esc` / `M`                                                                                                                                                | top-right buttons                  |
+| Action               | Mouse / keyboard                                                                                                                                                                               | Touch                                        |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| Aim                  | move the mouse                                                                                                                                                                                 | drag on the board                            |
+| Fire                 | left click (instant)                                                                                                                                                                           | release (drag into bottom bay to cancel aim) |
+| Swap ink color       | right click or `Space`                                                                                                                                                                         | tap **NEXT**                                 |
+| Move launcher        | drag it, `Shift`+click, middle-click, click off the board, or hold `A`/`D` (or arrows): starts slow, speeds up, stops dead on release; tap for a small exact step; hold `Shift` for fine moves | drag it, or drag in the bottom bay           |
+| Pause / mute / theme | `P` or `Esc` / `M` / `T`                                                                                                                                                                       | top-right buttons                            |
 
 ### Scoring
 
@@ -94,6 +101,9 @@ only arrive from level 7; on levels 7–8 hunters turn slower and ignore a shot 
 |       | ❄ Freeze                                          | Wisps, drifting pegs and spinners slow to 30% for 6 s (stacks).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 |       | ◆ Hard ink                                        | Your next shot's wet ink can't be splashed: wisps bounce off it, and the shot knocks them harder. Up to 3 charges.                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 |       | ● Drop                                            | +1 life.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+|       | ✦ Prism                                           | Universal ink charge: your shot matches and pops wisps of any color when trapped in a small pocket.                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+|       | ⚡ Quick-Dry                                      | Temporarily cures wet ribbons far faster behind the head, leaving wisps much less wet ink to splash.                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+|       | ◉ Ink Blot                                        | Stamps an instant burst of solid ink territory around the orb when claimed, carving space right out of the void.                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | 4     | **Bouncy walls**                                  | On some levels the walls are springy, shown by a coil along the edge and called out at level start: a shot rebounds once off a wall or your territory before it stops. Levels 4, 6, 11, 12 and 14 are bouncy, then 2 in every 5; hostile ideas always arrive on plain walls.                                                                                                                                                                                                                                                                                    |
 | 5     | **Bumpers** (graphite on paper, gold in the dark) | Springy pegs. A wisp that touches one is flung away, and every shot that strikes one scores +25.                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | 6     | **Drifters** (dotted tracks)                      | Pegs on slow elliptical orbits, shown by a dotted path. One that wanders into your territory is swallowed for points.                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -154,16 +164,19 @@ connected to the same Wi-Fi.
   60 Hz), render resolution and particle count.
 - `?q=0.5` pins the render resolution, so the automatic quality scaling stays
   out of the way while profiling.
+- `?seed=12345` pins the deterministic simulation RNG seed for reproducible levels
+  and visual QA.
 - `?manual` starts with the game loop suspended. `window.inkbound.advance(seconds)`
-  then steps the simulation and renders one frame. `window.inkbound.game` is the
-  live game state.
+  then steps the simulation and renders one frame. `window.inkbound` also exposes
+  `game`, `renderer`, `hud`, `manual()`, `snapshot()`, `goto()`, `setTheme()`,
+  and `fireAt()`.
 
 ## Tech stack
 
 The brief was 60 fps, organic, physically smooth motion, so the game is written
 directly against the GPU with no engine:
 
-- **TypeScript + Vite**: tiny bundle (about 26 KB gzipped), instant dev reloads.
+- **TypeScript + Vite**: tiny bundle (about 46 KB gzipped JS), instant dev reloads.
 - **Fraunces** (upright and italic) and **Bricolage Grotesque** (variable, Latin subsets,
   self-hosted via `@fontsource-variable`). Fraunces, a soft and slightly wonky serif, is the
   game's voice: the wordmark, level titles, menu headings, buttons, scores and stats, with its
@@ -193,26 +206,44 @@ directly against the GPU with no engine:
   arpeggio that follows the fill wave, a convolution reverb and a compressor.
 - **No per-frame allocations** on the hot paths (struct-of-arrays particle pool,
   typed-array grid), so garbage collection does not cause hitches.
+- **Offline PWA**: installable web manifest (`public/manifest.webmanifest`,
+  `public/icon.svg`) paired with a cache-first service worker (`public/sw.js`).
 
 ## Code map
 
 ```
+public/
+  manifest.webmanifest  PWA install manifest
+  icon.svg              app icon
+  sw.js                 cache-first offline service worker
 src/
-  config.ts     constants, palette, level progression
-  grid.ts       territory grid: wet ink, sealing, flood-fill capture, reveal timing
-  game.ts       rules, shot/wisp/obstacle physics, knockback, level flow, attract-mode demo
-  track.ts      the launcher's rail around all four walls (rounded corners)
-  particles.ts  struct-of-arrays particle pool
-  renderer.ts   WebGL2 pipeline, sprite batching, bloom, view fitting
-  shaders.ts    GLSL: background, territory, SDF sprites, bloom, composite
-  audio.ts      procedural sound
-  hud.ts        DOM HUD, overlays, score popups
-  main.ts       input, game loop, adaptive quality
-  debug.ts      ?debug performance overlay
+  config.ts             constants, palettes, level progression, power types
+  math.ts               clamp, lerp, smoothstep, deterministic PRNG
+  grid.ts               territory grid: wet ink, sealing, flood-fill capture, reveal timing
+  levelgen.ts           deterministic level, wisp, and obstacle placement
+  scoring.ts            capture, combo, wisp-pop, obstacle, and clear-bonus scoring
+  game.ts               rules, shot/wisp/obstacle physics, knockback, level flow, attract-mode demo
+  track.ts              the launcher's rail around all four walls (rounded corners)
+  particles.ts          struct-of-arrays particle pool
+  save.ts               versioned localStorage save store and migration
+  taps.ts               touch tap/double-tap gate and secondary-touch tracking
+  renderer.ts           WebGL2 pipeline, sprite batching, bloom, view fitting
+  shaders.ts            shader registry / program sources
+  shaders/*.glsl        GLSL shaders: background, territory, SDF sprites, bloom, composite
+  audio.ts              procedural sound
+  hud.ts                DOM HUD, overlays, score popups, Daily Ink & artwork export
+  main.ts               input, game loop, adaptive quality, debug console hook
+  debug.ts              ?debug performance overlay
 tests/
-  grid.test.ts  capture and flood-fill correctness
-  sim.test.ts   thousands of random shots with physical invariants checked
-  track.test.ts the rail, aiming from any wall, firing from sides and corners
-  depth.test.ts power orbs, hard ink, knockback, hunters, eaters, drifters,
-                bumpers, spinners, wells, late-level sim
+  grid.test.ts          capture and flood-fill correctness
+  sim.test.ts           thousands of random shots with physical invariants checked
+  track.test.ts         the rail, aiming from any wall, firing from sides and corners
+  depth.test.ts         power orbs, hard ink, knockback, hunters, eaters, drifters,
+                        bumpers, spinners, wells, late-level sim
+  cure.test.ts          progressive wet-ink curing and partial splash persistence
+  pickup.test.ts        direct-hit and flood-fill power-orb collection
+  save.test.ts          save persistence, legacy migration, and blocked storage fallback
+  taps.test.ts          tap/double-tap timing and multi-touch gating
+  keyboard.test.ts      keyboard launcher ramp, tap steps, and fine steering
+  theme.test.ts         light/dark palette mutation and ink-on-paper color math
 ```

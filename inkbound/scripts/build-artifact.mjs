@@ -32,6 +32,7 @@ const keep = head
   .replace(title, '')
   .replace(/<meta charset[^>]*>/, '')
   .replace(/<meta name="viewport"[^>]*>/, '')
+  .replace(/<link\b[^>]*\brel="manifest"[^>]*>/, '')
   .trim();
 
 const out = `${title}

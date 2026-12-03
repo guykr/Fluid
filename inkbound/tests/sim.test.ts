@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { ARENA_H, STEP } from '../src/config';
 import { EMPTY } from '../src/grid';
 import { Game } from '../src/game';
+import { rng } from '../src/math';
+import { SaveStore } from '../src/save';
 
-/** Drive the real game with a random bot and check physical invariants. */
+/** Drive the real game with a deterministic bot and check physical invariants. */
 describe('simulation', () => {
   it('plays many shots without breaking invariants', () => {
-    const g = new Game();
+    const g = new Game(new SaveStore(null), 1337);
+    const r = rng(1337);
     g.setupLevel(1, false);
     g.phase = 'playing' as Game['phase'];
     let shots = 0;
@@ -17,10 +20,10 @@ describe('simulation', () => {
     let flight = 0;
     for (let step = 0; step < 120 * 60 * 6; step++) {
       if (g.phase === 'playing' && !g.shot && step % 60 === 0) {
-        g.setBounces((Math.random() * 4) | 0);
+        g.setBounces((r() * 4) | 0);
         // anywhere on the walls
-        g.moveLauncherToward(Math.random() * 600, Math.random() * ARENA_H);
-        g.aimAt(Math.random() * 600, Math.random() * 700);
+        g.moveLauncherToward(r() * 600, r() * ARENA_H);
+        g.aimAt(r() * 600, r() * 700);
         if (g.fire()) shots++;
       }
       if (g.phase === 'cleared' && !g.wipe) {
@@ -54,12 +57,12 @@ describe('simulation', () => {
 
 describe('shots', () => {
   function sealedGame(aimX: number, aimY: number, bounces: number, wispX: number, wispY: number) {
-    const g = new Game();
+    const g = new Game(new SaveStore(null), 1337);
     g.setupLevel(1, false);
     g.phase = 'playing' as Game['phase'];
     g.pegs = [];
     g.wisps.length = 1;
-    const w = g.wisps[0];
+    const w = g.wisps[0]!;
     w.x = w.px = wispX;
     w.y = w.py = wispY;
     w.vx = w.vy = 0;

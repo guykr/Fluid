@@ -1,22 +1,29 @@
 import {
-  INK_CURE_TIME,
-  ALL_POPPED_BONUS,
   ARENA_H,
+  BORDER,
   BUMPER_KICK,
   CELL,
-  KNOCK_SPEED,
-  KNOCK_TIME,
+  DAILY_LEVELS,
   FREEZE_TIME,
   GW,
-  INTROS,
+  HIT_STOP_BIG,
+  HIT_STOP_KNOCK,
+  HIT_STOP_POP,
   INK_COLORS,
+  INK_CURE_TIME,
+  INTROS,
+  KNOCK_SPEED,
+  KNOCK_TIME,
   MAX_BOUNCES,
-  SCORE_MULT,
+  MAX_HARD_CHARGES,
+  MAX_LIVES,
   MIN_AIM,
   PALETTE,
   POP_POCKET,
-  POP_POINTS,
+  POWER_COLORS as POWER_RGB,
   QUEUE_MATCH,
+  QUICK_DRY_MULT,
+  QUICK_DRY_TIME,
   SHOT_COLLIDE,
   SHOT_MAX_AGE,
   SHOT_RADIUS,
@@ -27,18 +34,33 @@ import {
   WELL_RANGE,
   WELL_SHOT_PULL,
   WELL_WISP_PULL,
-  WISP_RADIUS,
   WORLD_W,
+  dailyDateKey,
+  dailySeed,
   levelSpec,
   type LevelSpec,
   type PowerKind,
+  type RGB,
 } from './config';
 import { EMPTY, Grid, SOLID, type ContactOut } from './grid';
-import { SaveStore } from './save';
-import { clamp, rand } from './math';
+import {
+  ORB_RADIUS,
+  createOrb,
+  generateLevel,
+  type Peg,
+  type PowerOrb,
+  type Spinner,
+  type Well,
+  type Wisp,
+  type WispKind,
+} from './levelgen';
+import { clamp, rand, randRange, rng } from './math';
 import { P_GLOW, P_INK, Particles } from './particles';
+import { SaveStore } from './save';
+import { scoreCapture, scoreLevelClear } from './scoring';
 import { TRACK_HOME, TRACK_LENGTH, trackAt, trackDelta, trackNearest, wrapS, type TrackPos } from './track';
-import { POWER_COLORS as POWER_RGB } from './config';
+
+export { ORB_RADIUS, type Peg, type PowerOrb, type Spinner, type Well, type Wisp, type WispKind };
 
 /** Keyboard turret steering (rail units and seconds). */
 export const KEY_SPEED_MIN = 180; // first moment of a hold: precise
@@ -49,93 +71,6 @@ export const KEY_TAP_WINDOW = 0.12; // a key released sooner than this is a tap.
 export const KEY_TAP_STEP = 10; // ...which moves exactly this far
 
 export type Phase = 'title' | 'playing' | 'clearing' | 'cleared' | 'dying' | 'gameover';
-
-export interface Wisp {
-  x: number;
-  y: number;
-  px: number;
-  py: number;
-  vx: number;
-  vy: number;
-  r: number;
-  speed: number;
-  def: number; // squash amount (spring)
-  defV: number;
-  defX: number; // squash axis
-  defY: number;
-  seed: number;
-  born: number;
-  popAt: number; // > 0 while scheduled to pop at level clear
-  hot: number; // flash after breaking a trail
-  kind: WispKind;
-  biteCd: number; // eater: seconds until it can bite again
-  hunting: number; // hunter: 0..1 how locked-on it is (for visuals)
-  kick: number; // seconds left of a knock or bumper fling (speed decays slowly)
-  color: number; // ink colour it wears: sealing it in with this colour pops it (0 = none)
-}
-
-export type WispKind = 'normal' | 'hunter' | 'eater';
-
-export interface PowerOrb {
-  x: number;
-  y: number;
-  px: number;
-  py: number;
-  vx: number;
-  vy: number;
-  kind: PowerKind;
-  born: number;
-  seed: number;
-  claimAt: number; // < 0 while free
-}
-
-export const ORB_RADIUS = 13;
-
-export interface Peg {
-  x: number;
-  y: number;
-  r: number;
-  flash: number;
-  wob: number;
-  wobV: number;
-  born: number;
-  absorbedAt: number; // < 0 while alive; otherwise the time it pops
-  popped: boolean;
-  // drifters move on an elliptical orbit (orbitR = 0 for static pegs)
-  px: number;
-  py: number;
-  ox: number;
-  oy: number;
-  orbitR: number;
-  orbitW: number;
-  phase: number;
-  bumper: boolean; // springy: flings wisps, pays out when the shot hits it
-}
-
-/** A bar rotating about its centre. Shots and wisps bounce off it. */
-export interface Spinner {
-  x: number;
-  y: number;
-  len: number; // half length
-  angle: number;
-  pa: number; // previous angle (render interpolation)
-  w: number; // rad/s
-  flash: number;
-  born: number;
-  absorbedAt: number;
-  popped: boolean;
-}
-
-/** A gravity well: bends shots passing nearby, pulls wisps, solid core. */
-export interface Well {
-  x: number;
-  y: number;
-  flash: number;
-  seed: number;
-  born: number;
-  absorbedAt: number;
-  popped: boolean;
-}
 
 /** Anything round that bounces off obstacles (wisps, orbs). */
 interface Body {
@@ -159,6 +94,8 @@ export interface Shot {
   age: number;
   bounces: number;
   hard: boolean; // hardened ink: wisps bounce off it instead of breaking it
+  prism: boolean; // prism ink: pops wisps of any colour
+  deflections: number; // peg/spinner/well-core/bouncy-wall deflections during this shot
 }
 
 export interface Ripple {
@@ -175,12 +112,12 @@ export type GameEvent =
   | { type: 'knock' }
   | { type: 'bumper' }
   | { type: 'pickup' }
-  | { type: 'capture'; cells: number; reveal: number; pops: number; regions: number }
+  | { type: 'capture'; cells: number; reveal: number; pops: number; regions: number; combo?: number; trick?: boolean }
   | { type: 'seal-empty' }
   | { type: 'popup'; x: number; y: number; text: string; color: number; size: number }
   | { type: 'break' }
   | { type: 'absorb' }
-  | { type: 'wisp-pop'; i: number }
+  | { type: 'wisp-pop'; i: number; combo?: number }
   | { type: 'levelclear'; bonus: number }
   | { type: 'gameover'; best: boolean }
   | { type: 'levelstart'; level: number; target: number; bouncy: boolean }
@@ -188,6 +125,7 @@ export type GameEvent =
   | { type: 'lives' }
   | { type: 'power'; kind: PowerKind }
   | { type: 'bite' }
+  | { type: 'trick' }
   | { type: 'intro'; cards: { title: string; text: string }[] };
 
 interface Mover {
@@ -199,12 +137,17 @@ interface Mover {
   contacts: number;
 }
 
+interface Point2 {
+  x: number;
+  y: number;
+}
+
 const MOVE = 0;
 const BOUNCE = 1;
-const PEG = 2; // round peg or bumper (this.pegHit)
+const PEG = 2; // round peg or bumper
 const END = 3;
-const SPIN = 4; // spinner bar (this.spinHit)
-const CORE = 5; // gravity well core (this.wellHit)
+const SPIN = 4; // spinner bar
+const CORE = 5; // gravity well core
 
 // what collideBody() last hit
 const HIT_NONE = 0;
@@ -228,6 +171,17 @@ export interface LevelStats {
   breaks: number;
 }
 
+function dailyLevelSeed(dateKey: string, level: number): number {
+  const base = dailySeed(dateKey);
+  if (level <= 1) return base;
+  const mixed = (base ^ Math.imul(level, 0x9e3779b1)) >>> 0;
+  return mixed === 0 ? 1 : mixed;
+}
+
+function paletteAt(idx: number): RGB {
+  return PALETTE[idx] ?? PALETTE[0]!;
+}
+
 export class Game {
   grid = new Grid();
   particles = new Particles(3500);
@@ -237,16 +191,30 @@ export class Game {
   wells: Well[] = [];
   orbs: PowerOrb[] = [];
   freezeUntil = 0;
+  quickDryUntil = 0;
   hardCharges = 0;
+  prismReady = false;
+  aimPreviewEnabled = true;
+  daily = false;
+  dailyDate = '';
+  dailyCleared = 0;
+  dailyDone = false;
+  seed = 0;
+  popStreak = 0;
+
   private orbTimer = 0;
+  private hitStop = 0;
+  private rand: () => number;
+  private blotIgnore: { x: number; y: number; r: number } | null = null;
   shot: Shot | null = null;
   ripples: Ripple[] = [];
   /** Splash droplets in the air: they arc out of a splashed ribbon and fall onto the page. */
   drops: { x: number; y: number; vx: number; vy: number; z: number; vz: number; size: number; color: number }[] = [];
-  /** Wisps the shot as aimed would pop if it landed now (refreshed a few times a second). */
+  /** Wisps the shot as aimed would pop if it landed now (refreshed on change or every ~80ms). */
   popPreview: Wisp[] = [];
   private previewState = new Uint8Array(this.grid.n);
   private previewAt = -1;
+  private previewCache = { s: NaN, angle: NaN, color: -1, prism: false, gridVer: -1, bounces: -1 };
   /** Faint stains those droplets leave on the page. Cosmetic: ink laid later simply covers them. */
   stains: { x: number; y: number; r: number; color: number; t: number; dx: number; dy: number; seed: number }[] = [];
   events: GameEvent[] = [];
@@ -305,27 +273,22 @@ export class Game {
 
   private demoTimer = 1.2;
   private contactTmp: ContactOut = { nx: 0, ny: 0 };
-  private pegHit = -1;
-  private spinHit = -1;
-  private wellHit = -1;
-  // filled by closestOnSpinner()
-  private cx = 0;
-  private cy = 0;
-  // filled by collideBody(): the obstacle normal and closing speed of the last hit
-  private hitNx = 0;
-  private hitNy = 0;
-  private hitSpeed = 0;
-  private hitIndex = -1;
-
+  private shotHit = { index: -1 };
+  private bodyHit = { kind: HIT_NONE, index: -1, nx: 0, ny: 0, speed: 0 };
+  private spinPt: Point2 = { x: 0, y: 0 };
+  private shotSpinPt: Point2 = { x: 0, y: 0 };
+  private previewSpinPt: Point2 = { x: 0, y: 0 };
   private trackTmp: TrackPos = { x: 0, y: 0, nx: 0, ny: -1 };
 
   /** Save data: the run (at each level start), records and settings. */
   save: SaveStore;
 
-  constructor(save: SaveStore = new SaveStore()) {
+  constructor(save: SaveStore = new SaveStore(), seed?: number) {
     this.save = save;
+    this.seed = (seed ?? (Math.random() * 0xffffffff) >>> 0) >>> 0 || 1;
+    this.rand = rng(this.seed);
     this.placeLauncher(WORLD_W / 2, ARENA_H);
-    this.queue = [this.randomInk(), this.randomInk(), this.randomInk()];
+    this.queue = [this.dealInk(), this.dealInk(), this.dealInk()];
     this.setupLevel(1, false);
     this.phase = 'title';
   }
@@ -334,16 +297,55 @@ export class Game {
 
   /** A new run from level 1 (drops any saved run; level 1's start saves the new one). */
   startGame() {
+    this.daily = false;
+    this.dailyDate = '';
+    this.dailyCleared = 0;
+    this.dailyDone = false;
     this.save.setRun(null);
     this.bestBeforeRun = this.best;
     this.score = 0;
     this.lives = 3;
     this.level = 1;
     this.hardCharges = 0;
+    this.prismReady = false;
+    this.quickDryUntil = 0;
+    this.popStreak = 0;
     this.transition(() => {
       this.setupLevel(1, true);
       this.phase = 'playing';
     });
+  }
+
+  /** Start a 5-level seeded Daily Ink gauntlet without erasing an ongoing normal run. */
+  startDaily(dateKey: string = dailyDateKey()) {
+    if (this.wipe) return;
+    this.daily = true;
+    this.dailyDate = dateKey;
+    this.dailyCleared = 0;
+    this.dailyDone = false;
+    this.bestBeforeRun = this.best;
+    this.score = 0;
+    this.lives = 3;
+    this.level = 1;
+    this.hardCharges = 0;
+    this.prismReady = false;
+    this.quickDryUntil = 0;
+    this.popStreak = 0;
+    const levelSeed = dailyLevelSeed(this.dailyDate, 1);
+    this.seed = levelSeed;
+    this.transition(() => {
+      this.setupLevel(1, true, levelSeed);
+      this.phase = 'playing';
+    });
+  }
+
+  /** Shareable one-line summary for a Daily Ink run. */
+  dailyShareText(): string {
+    const date = this.dailyDate || dailyDateKey();
+    const score = Math.round(this.score).toLocaleString('en-US');
+    const cleared = clamp(this.dailyCleared, 0, DAILY_LEVELS);
+    const drops = Math.max(0, this.lives);
+    return `Inkbound Daily ${date} · ${score} · ${cleared}/${DAILY_LEVELS} 💧×${drops}`;
   }
 
   /**
@@ -353,10 +355,17 @@ export class Game {
   continueRun(): boolean {
     const run = this.save.data.run;
     if (!run || this.wipe) return false;
+    this.daily = false;
+    this.dailyDate = '';
+    this.dailyCleared = 0;
+    this.dailyDone = false;
     this.bestBeforeRun = run.bestBefore ?? this.best;
     this.score = run.score;
     this.lives = run.lives;
     this.hardCharges = run.hardCharges;
+    this.prismReady = false;
+    this.quickDryUntil = 0;
+    this.popStreak = 0;
     this.level = run.level;
     this.transition(() => {
       this.setupLevel(run.level, true);
@@ -372,17 +381,23 @@ export class Game {
 
   nextLevel() {
     if (this.phase !== 'cleared') return;
+    if (this.daily && this.dailyDone) return;
     this.transition(() => {
       this.level++;
-      this.lives = Math.min(this.lives + 1, 6);
+      this.lives = Math.min(this.lives + 1, MAX_LIVES);
       this.events.push({ type: 'lives' });
-      this.setupLevel(this.level, true);
+      const nextSeed = this.daily ? dailyLevelSeed(this.dailyDate, this.level) : undefined;
+      this.setupLevel(this.level, true, nextSeed);
       this.phase = 'playing';
     });
   }
 
   toTitle() {
     this.transition(() => {
+      this.daily = false;
+      this.dailyDone = false;
+      this.prismReady = false;
+      this.quickDryUntil = 0;
       this.setupLevel(1, false);
       this.phase = 'title';
     });
@@ -391,6 +406,8 @@ export class Game {
   private transition(mid: () => void) {
     if (this.wipe) return; // already transitioning
     this.shot = null;
+    this.blotIgnore = null;
+    this.hitStop = 0;
     this.grid.wetList.length = 0;
     this.wipe = {
       t0: this.t,
@@ -404,176 +421,91 @@ export class Game {
     };
   }
 
-  setupLevel(level: number, announce: boolean) {
+  setupLevel(level: number, announce: boolean, seed?: number) {
+    if (seed !== undefined) {
+      this.seed = seed >>> 0 || 1;
+      this.rand = rng(this.seed);
+    } else if (this.daily) {
+      this.seed = dailyLevelSeed(this.dailyDate || dailyDateKey(), level);
+      this.rand = rng(this.seed);
+    }
     this.level = level;
     this.spec = levelSpec(level);
     this.bounces = this.spec.wallBounces;
     this.wallHit = { x: 0, y: 0, t: -10 };
     this.grid.reset();
     this.shot = null;
+    this.blotIgnore = null;
+    this.hitStop = 0;
+    this.popStreak = 0;
     this.particles.clear();
     this.drops.length = 0;
     this.stains.length = 0;
+    this.popPreview.length = 0;
+    this.previewCache.gridVer = -1;
     this.stats = { shots: 0, captured: 0, best: 0, breaks: 0 };
-    this.pegs = [];
-    this.wisps = [];
-    const t = this.t;
-
-    this.spinners = [];
-    this.wells = [];
-    let guard = 0;
-
-    // Gravity wells first: they need the most room.
-    while (this.wells.length < this.spec.wells && guard++ < 2000) {
-      const x = rand(120, WORLD_W - 120);
-      const y = rand(150, ARENA_H - 330);
-      if (this.blocked(x, y, WELL_CORE, 150)) continue;
-      this.wells.push({ x, y, flash: 0, seed: rand(0, 100), born: t + 0.3 + this.wells.length * 0.1, absorbedAt: -1, popped: false });
-    }
-
-    guard = 0;
-    while (this.spinners.length < this.spec.spinners && guard++ < 2000) {
-      const len = rand(40, 56);
-      const x = rand(len + 40, WORLD_W - len - 40);
-      const y = rand(110, ARENA_H - 270);
-      if (this.blocked(x, y, len, 50)) continue;
-      const a = rand(0, Math.PI);
-      this.spinners.push({
-        x,
-        y,
-        len,
-        angle: a,
-        pa: a,
-        w: rand(0.6, 1.1) * (Math.random() < 0.5 ? -1 : 1),
-        flash: 0,
-        born: t + 0.35 + this.spinners.length * 0.08,
-        absorbedAt: -1,
-        popped: false,
-      });
-    }
-
-    // Pegs, then bumpers: spread out, away from the launcher zone and walls.
-    guard = 0;
-    const roundTotal = this.spec.pegs + this.spec.bumpers;
-    while (this.pegs.length < roundTotal && guard++ < 2000) {
-      const bumper = this.pegs.length >= this.spec.pegs;
-      const r = bumper ? rand(15, 19) : rand(12, 22);
-      const x = rand(60, WORLD_W - 60);
-      const y = rand(70, ARENA_H - 230);
-      if (this.blocked(x, y, r, 80)) continue;
-      const drift = !bumper && this.pegs.length < this.spec.drifters;
-      const orbitR = drift ? rand(30, 60) : 0;
-      if (drift && (x - orbitR < 50 || x + orbitR > WORLD_W - 50 || y - orbitR * 0.6 < 60)) continue;
-      this.pegs.push({
-        x,
-        y,
-        r: drift ? r * 0.85 : r,
-        flash: 0,
-        wob: 0,
-        wobV: 0,
-        born: t + 0.3 + this.pegs.length * 0.07,
-        absorbedAt: -1,
-        popped: false,
-        px: x,
-        py: y,
-        ox: x,
-        oy: y,
-        orbitR,
-        orbitW: drift ? rand(0.5, 0.9) * (Math.random() < 0.5 ? -1 : 1) : 0,
-        phase: rand(0, Math.PI * 2),
-        bumper,
-      });
-    }
-    this.placePegs(0);
-
-    // This level's colours: a random subset of the inks.
-    const inks = INK_COLORS.slice().sort(() => Math.random() - 0.5);
-    this.levelColors = inks.slice(0, this.spec.colors);
     this.allPopped = false;
+    this.freezeUntil = 0;
+    this.quickDryUntil = 0;
 
-    // Wisps: in the upper part of the board.
-    guard = 0;
-    while (this.wisps.length < this.spec.wisps && guard++ < 2000) {
-      const x = rand(60, WORLD_W - 60);
-      const y = rand(60, ARENA_H * 0.6);
-      if (this.blocked(x, y, WISP_RADIUS, 20)) continue;
-      if (this.wisps.some((w) => Math.hypot(w.x - x, w.y - y) < WISP_RADIUS * 4)) continue;
-      const a = rand(0, Math.PI * 2);
-      const idx = this.wisps.length;
-      const kind: WispKind = idx < this.spec.hunters ? 'hunter' : idx < this.spec.hunters + this.spec.eaters ? 'eater' : 'normal';
-      const s = this.spec.wispSpeed * rand(0.9, 1.1) * (kind === 'eater' ? 0.8 : 1);
-      this.wisps.push({
-        kind,
-        // deal colours round-robin so wisps differ while colours last
-        color: this.levelColors[idx % this.levelColors.length],
-        biteCd: 1,
-        hunting: 0,
-        kick: 0,
-        x,
-        y,
-        px: x,
-        py: y,
-        vx: Math.cos(a) * s,
-        vy: Math.sin(a) * s,
-        r: kind === 'eater' ? WISP_RADIUS + 2 : WISP_RADIUS,
-        speed: s,
-        def: 0,
-        defV: 0,
-        defX: 1,
-        defY: 0,
-        seed: Math.random() * 100,
-        born: t + 0.6 + this.wisps.length * 0.12,
-        popAt: -1,
-        hot: 0,
-      });
-    }
+    const generated = generateLevel({
+      level,
+      spec: this.spec,
+      grid: this.grid,
+      t: this.t,
+      lives: this.lives,
+      rand: this.rand,
+    });
+    this.pegs = generated.pegs;
+    this.spinners = generated.spinners;
+    this.wells = generated.wells;
+    this.wisps = generated.wisps;
+    this.orbs = generated.orbs;
+    this.levelColors = generated.levelColors;
+
     // a fresh ink queue dealt from this level's colours
     this.queue = [];
-    for (let i = 0; i < 3; i++) this.queue.push(this.randomInk());
-    this.orbs = [];
-    this.freezeUntil = 0;
-    for (let i = 0; i < this.spec.powerups; i++) this.spawnOrb(t + 1.4 + i * 0.5);
+    for (let i = 0; i < 3; i++) this.queue.push(this.dealInk());
     this.orbTimer = 12;
+
     if (announce) {
-      // the run is saved as it stands at each level start, so Continue
-      // replays this level fresh with the same score, drops and charges
-      this.save.setRun({
-        level,
-        score: this.score,
-        lives: Math.max(1, this.lives),
-        hardCharges: this.hardCharges,
-        bestBefore: this.bestBeforeRun,
-      });
+      if (!this.daily) {
+        // the run is saved as it stands at each level start, so Continue
+        // replays this level fresh with the same score, drops and charges
+        this.save.setRun({
+          level,
+          score: this.score,
+          lives: Math.max(1, this.lives),
+          hardCharges: this.hardCharges,
+          bestBefore: this.bestBeforeRun,
+        });
+      }
       this.events.push({ type: 'levelstart', level, target: this.spec.target, bouncy: this.spec.wallBounces > 0 });
       const intro = INTROS[level];
-      if (intro) this.events.push({ type: 'intro', cards: [intro] });
+      if (intro && !this.daily) this.events.push({ type: 'intro', cards: [intro] });
     }
   }
 
-  /** True if a circle at (x, y) of radius r would crowd an obstacle (by `gap`). */
-  private blocked(x: number, y: number, r: number, gap: number) {
-    for (const p of this.pegs) if (Math.hypot(p.x - x, p.y - y) < p.r + r + gap) return true;
-    for (const sp of this.spinners) if (Math.hypot(sp.x - x, sp.y - y) < sp.len + r + gap) return true;
-    for (const w of this.wells) if (Math.hypot(w.x - x, w.y - y) < WELL_CORE + 40 + r + gap) return true;
-    return false;
-  }
-
-  /** Closest point on a spinner's centre line to (x, y), into this.cx / this.cy. */
-  private closestOnSpinner(sp: Spinner, x: number, y: number) {
+  /** Closest point on a spinner's centre line to (x, y), written into `out`. */
+  private closestOnSpinner(sp: Spinner, x: number, y: number, out: Point2) {
     const ux = Math.cos(sp.angle);
     const uy = Math.sin(sp.angle);
     const k = clamp((x - sp.x) * ux + (y - sp.y) * uy, -sp.len, sp.len);
-    this.cx = sp.x + ux * k;
-    this.cy = sp.y + uy * k;
+    out.x = sp.x + ux * k;
+    out.y = sp.y + uy * k;
   }
 
   /**
    * Push a round body out of every live obstacle it overlaps and reflect its
-   * velocity. Returns what it hit last (HIT_*), with the normal in hitNx/hitNy,
-   * the closing speed in hitSpeed and the obstacle index in hitIndex.
+   * velocity. Returns `this.bodyHit` describing what it hit last.
    */
-  private collideBody(b: Body, r: number): number {
-    let hit = HIT_NONE;
+  private collideBody(b: Body, r: number) {
+    const res = this.bodyHit;
+    res.kind = HIT_NONE;
+    res.index = -1;
+    res.nx = 0;
+    res.ny = 0;
+    res.speed = 0;
     const t = this.t;
     const resolve = (ox: number, oy: number, R: number) => {
       const dx = b.x - ox;
@@ -586,9 +518,9 @@ export class Game {
       b.x = ox + ux * R;
       b.y = oy + uy * R;
       const dot = b.vx * ux + b.vy * uy;
-      this.hitNx = ux;
-      this.hitNy = uy;
-      this.hitSpeed = Math.max(0, -dot);
+      res.nx = ux;
+      res.ny = uy;
+      res.speed = Math.max(0, -dot);
       if (dot < 0) {
         b.vx -= 2 * dot * ux;
         b.vy -= 2 * dot * uy;
@@ -596,47 +528,36 @@ export class Game {
       return true;
     };
     for (let i = 0; i < this.pegs.length; i++) {
-      const p = this.pegs[i];
-      if (p.absorbedAt >= 0) continue;
+      const p = this.pegs[i]!;
+      if (p.absorbedAt >= 0 || t < p.born) continue;
       if (resolve(p.x, p.y, p.r + r)) {
-        hit = p.bumper ? HIT_BUMPER : HIT_PEG;
-        this.hitIndex = i;
+        res.kind = p.bumper ? HIT_BUMPER : HIT_PEG;
+        res.index = i;
       }
     }
     for (let i = 0; i < this.spinners.length; i++) {
-      const sp = this.spinners[i];
+      const sp = this.spinners[i]!;
       if (sp.absorbedAt >= 0 || t < sp.born) continue;
-      this.closestOnSpinner(sp, b.x, b.y);
-      if (resolve(this.cx, this.cy, SPINNER_THICK + r)) {
-        hit = HIT_SPINNER;
-        this.hitIndex = i;
+      this.closestOnSpinner(sp, b.x, b.y, this.spinPt);
+      if (resolve(this.spinPt.x, this.spinPt.y, SPINNER_THICK + r)) {
+        res.kind = HIT_SPINNER;
+        res.index = i;
       }
     }
     for (let i = 0; i < this.wells.length; i++) {
-      const w = this.wells[i];
+      const w = this.wells[i]!;
       if (w.absorbedAt >= 0 || t < w.born) continue;
       if (resolve(w.x, w.y, WELL_CORE + r)) {
-        hit = HIT_WELL;
-        this.hitIndex = i;
+        res.kind = HIT_WELL;
+        res.index = i;
       }
     }
-    return hit;
+    return res;
   }
 
   private spawnOrb(born: number) {
-    const grid = this.grid;
-    const n = this.contactTmp;
-    for (let k = 0; k < 300; k++) {
-      const x = rand(50, WORLD_W - 50);
-      const y = rand(60, ARENA_H - 160);
-      if (grid.stateAt(x, y) !== EMPTY || grid.contact(x, y, ORB_RADIUS + 14, n)) continue;
-      if (this.blocked(x, y, ORB_RADIUS, 20)) continue;
-      const roll = Math.random();
-      const kind: PowerKind = roll < 0.42 ? 'freeze' : roll < 0.84 || this.lives >= 6 ? 'harden' : 'drop';
-      const a = rand(0, Math.PI * 2);
-      this.orbs.push({ x, y, px: x, py: y, vx: Math.cos(a) * 28, vy: Math.sin(a) * 28, kind, born, seed: rand(0, 100), claimAt: -1 });
-      return;
-    }
+    const orb = createOrb(this.grid, this.pegs, this.spinners, this.wells, this.level, this.lives, born, this.rand);
+    if (orb) this.orbs.push(orb);
   }
 
   /** Move drifting pegs along their orbits at time `t` (static pegs stay put). */
@@ -653,6 +574,16 @@ export class Game {
 
   frozen() {
     return this.t < this.freezeUntil;
+  }
+
+  /** Current wet-ink cure duration (shortened while Quick-dry is active). */
+  cureTime(): number {
+    return this.quickDryUntil > this.t ? INK_CURE_TIME * QUICK_DRY_MULT : INK_CURE_TIME;
+  }
+
+  private triggerHitStop(sec: number) {
+    if (this.phase !== 'playing') return;
+    if (sec > this.hitStop) this.hitStop = sec;
   }
 
   // ---------------------------------------------------------------- input
@@ -710,11 +641,6 @@ export class Game {
     L.vs = 0;
   }
 
-  /** Slide the launcher to `x` on the bottom wall. */
-  moveLauncherTo(x: number) {
-    this.moveLauncherToward(x, ARENA_H);
-  }
-
   /** Put the launcher at the rail point nearest (x, y) at once, keeping its aim relative to the wall. */
   placeLauncher(x: number, y: number) {
     const L = this.launcher;
@@ -764,10 +690,11 @@ export class Game {
     const dx = Math.cos(L.angle);
     const dy = Math.sin(L.angle);
     const color = this.queue.shift()!;
-    this.queue.push(this.randomInk());
+    this.queue.push(this.dealInk());
     // The shot starts inside the wall and "tunnels" out, so its trail is
     // always anchored to solid ground.
     const [ox, oy] = this.launchOrigin(dx, dy);
+    this.blotIgnore = null;
     this.shot = {
       x: ox,
       y: oy,
@@ -782,15 +709,21 @@ export class Game {
       age: 0,
       bounces: 0,
       hard: false,
+      prism: false,
+      deflections: 0,
     };
     if (this.hardCharges > 0 && this.phase === 'playing') {
       this.hardCharges--;
       this.shot.hard = true;
     }
+    if (this.prismReady && this.phase === 'playing') {
+      this.prismReady = false;
+      this.shot.prism = true;
+    }
     L.recoilV -= 260;
     L.firedAt = this.t;
     if (this.phase === 'playing') this.stats.shots++;
-    const c = PALETTE[color];
+    const c = paletteAt(color);
     for (let k = 0; k < 14; k++) {
       const a = L.angle + rand(-0.5, 0.5);
       const s = rand(80, 340);
@@ -801,8 +734,10 @@ export class Game {
   }
 
   swapColors() {
-    if (this.phase !== 'playing' || this.paused) return;
-    [this.queue[0], this.queue[1]] = [this.queue[1], this.queue[0]];
+    if (this.phase !== 'playing' || this.paused || this.queue.length < 2) return;
+    const first = this.queue[0]!;
+    this.queue[0] = this.queue[1]!;
+    this.queue[1] = first;
     this.events.push({ type: 'swap' });
   }
 
@@ -815,6 +750,12 @@ export class Game {
 
   step(dt: number) {
     if (this.paused) return;
+    if (this.hitStop > 0) {
+      this.hitStop = Math.max(0, this.hitStop - dt);
+      this.particles.update(dt * 0.25);
+      this.trauma = Math.max(0, this.trauma - dt * 0.5);
+      return;
+    }
     this.t += dt;
     this.phaseTime += dt;
     const t = this.t;
@@ -829,7 +770,7 @@ export class Game {
     this.updateDrops(dt);
     this.updatePopPreview();
     this.trauma = Math.max(0, this.trauma - dt * 1.4);
-    for (let i = this.ripples.length - 1; i >= 0; i--) if (t - this.ripples[i].t0 > 1.8) this.ripples.splice(i, 1);
+    for (let i = this.ripples.length - 1; i >= 0; i--) if (t - this.ripples[i]!.t0 > 1.8) this.ripples.splice(i, 1);
 
     if (this.phase === 'title') this.updateDemo(dt);
     if (this.phase === 'clearing' && this.phaseTime > 2.4) {
@@ -842,7 +783,16 @@ export class Game {
       this.save.recordScore(this.score);
       const isBest = this.score > this.bestBeforeRun;
       this.newBest = isBest;
-      this.save.setRun(null); // the run is over
+      if (this.daily) {
+        this.save.recordDaily({
+          date: this.dailyDate,
+          score: this.score,
+          cleared: this.dailyCleared,
+          lives: Math.max(0, this.lives),
+        });
+      } else {
+        this.save.setRun(null); // the run is over
+      }
       this.events.push({ type: 'gameover', best: isBest });
     }
   }
@@ -889,7 +839,14 @@ export class Game {
     L.recoil += L.recoilV * dt;
   }
 
-  private moveShot(m: Mover, ds: number, maxContacts: number): number {
+  private moveShot(
+    m: Mover,
+    ds: number,
+    maxContacts: number,
+    hit?: { index: number },
+    spinPt: Point2 = this.shotSpinPt,
+    ignoreBlot?: { x: number; y: number; r: number } | null,
+  ): number {
     if (m.inOpen && this.wells.length > 0) this.bend(m, ds);
     const nx = m.x + m.vx * ds;
     const ny = m.y + m.vy * ds;
@@ -918,8 +875,8 @@ export class Game {
       return MOVE;
     }
     for (let i = 0; i < this.pegs.length; i++) {
-      const p = this.pegs[i];
-      if (p.absorbedAt >= 0) continue;
+      const p = this.pegs[i]!;
+      if (p.absorbedAt >= 0 || this.t < p.born) continue;
       const dx = nx - p.x;
       const dy = ny - p.y;
       const R = p.r + SHOT_COLLIDE + 1;
@@ -935,28 +892,39 @@ export class Game {
         }
         m.x = p.x + ux * (R + 0.01);
         m.y = p.y + uy * (R + 0.01);
-        this.pegHit = i;
+        if (hit) hit.index = i;
         return PEG;
       }
     }
     for (let i = 0; i < this.spinners.length; i++) {
-      const sp = this.spinners[i];
+      const sp = this.spinners[i]!;
       if (sp.absorbedAt >= 0 || this.t < sp.born) continue;
-      this.closestOnSpinner(sp, nx, ny);
-      if (this.reflectOff(m, nx, ny, this.cx, this.cy, SPINNER_THICK + SHOT_COLLIDE + 1)) {
-        this.spinHit = i;
+      this.closestOnSpinner(sp, nx, ny, spinPt);
+      if (this.reflectOff(m, nx, ny, spinPt.x, spinPt.y, SPINNER_THICK + SHOT_COLLIDE + 1)) {
+        if (hit) hit.index = i;
         return SPIN;
       }
     }
     for (let i = 0; i < this.wells.length; i++) {
-      const w = this.wells[i];
+      const w = this.wells[i]!;
       if (w.absorbedAt >= 0 || this.t < w.born) continue;
       if (this.reflectOff(m, nx, ny, w.x, w.y, WELL_CORE + SHOT_COLLIDE + 1)) {
-        this.wellHit = i;
+        if (hit) hit.index = i;
         return CORE;
       }
     }
-    if (grid.contact(nx, ny, SHOT_COLLIDE, n)) {
+    // Let a shot that just stamped a mid-flight blot pass cleanly out of that blot without colliding with it,
+    // while still sealing immediately if it reaches the arena border.
+    const borderPad = BORDER * CELL + SHOT_COLLIDE;
+    const insideNewBlot =
+      !!ignoreBlot &&
+      nx > borderPad &&
+      nx < WORLD_W - borderPad &&
+      ny > borderPad &&
+      ny < ARENA_H - borderPad &&
+      (nx - ignoreBlot.x) ** 2 + (ny - ignoreBlot.y) ** 2 <= ignoreBlot.r * ignoreBlot.r;
+
+    if (!insideNewBlot && grid.contact(nx, ny, SHOT_COLLIDE, n)) {
       let ux = n.nx;
       let uy = n.ny;
       if (ux === 0 && uy === 0) {
@@ -1026,38 +994,49 @@ export class Game {
     s.px = s.x;
     s.py = s.y;
     const grid = this.grid;
-    const c = PALETTE[s.color];
+    const c = paletteAt(s.color);
     let remaining = SHOT_SPEED * dt;
     while (remaining > 0 && this.shot) {
       const ds = Math.min(2, remaining);
       remaining -= ds;
-      const r = this.moveShot(s, ds, s.maxContacts);
+      const r = this.moveShot(s, ds, s.maxContacts, this.shotHit, this.shotSpinPt, this.blotIgnore);
+      if (this.blotIgnore) {
+        const bi = this.blotIgnore;
+        if ((s.x - bi.x) ** 2 + (s.y - bi.y) ** 2 > bi.r * bi.r) this.blotIgnore = null;
+      }
       if (r === PEG) {
-        const p = this.pegs[this.pegHit];
-        p.flash = 1;
-        p.wobV += p.bumper ? 16 : 9;
-        if (p.bumper) {
-          this.events.push({ type: 'bumper' });
-          if (this.phase === 'playing') {
-            this.score += 25;
-            this.events.push({ type: 'popup', x: p.x, y: p.y - p.r - 12, text: '+25', color: -1, size: 0.6 });
-          }
-        } else this.events.push({ type: 'peg' });
+        s.deflections++;
+        const p = this.pegs[this.shotHit.index];
+        if (p) {
+          p.flash = 1;
+          p.wobV += p.bumper ? 16 : 9;
+          if (p.bumper) {
+            this.events.push({ type: 'bumper' });
+            if (this.phase === 'playing') {
+              this.score += 25;
+              this.events.push({ type: 'popup', x: p.x, y: p.y - p.r - 12, text: '+25', color: -1, size: 0.6 });
+            }
+          } else this.events.push({ type: 'peg' });
+        }
         this.ripples.push({ x: s.x, y: s.y, t0: this.t, amp: 0.35 });
         this.sparks(s.x, s.y, s.vx, s.vy, c, 10);
       } else if (r === SPIN) {
-        const sp = this.spinners[this.spinHit];
-        sp.flash = 1;
+        s.deflections++;
+        const sp = this.spinners[this.shotHit.index];
+        if (sp) sp.flash = 1;
         this.events.push({ type: 'peg' });
         this.ripples.push({ x: s.x, y: s.y, t0: this.t, amp: 0.35 });
         this.sparks(s.x, s.y, s.vx, s.vy, c, 10);
       } else if (r === CORE) {
-        this.wells[this.wellHit].flash = 1;
+        s.deflections++;
+        const wl = this.wells[this.shotHit.index];
+        if (wl) wl.flash = 1;
         this.events.push({ type: 'peg' });
         this.ripples.push({ x: s.x, y: s.y, t0: this.t, amp: 0.45 });
         this.sparks(s.x, s.y, s.vx, s.vy, c, 12);
       } else if (r === BOUNCE) {
         s.bounces++;
+        s.deflections++;
         this.wallHit = { x: s.x, y: s.y, t: this.t };
         this.events.push({ type: 'bounce', n: s.bounces });
         this.ripples.push({ x: s.x, y: s.y, t0: this.t, amp: 0.6 });
@@ -1079,7 +1058,7 @@ export class Game {
         // ink that touches a power orb collects it on the spot and flows on
         // (the head moves 2 units a sub-step, so it can't tunnel past one)
         for (let k = this.orbs.length - 1; k >= 0; k--) {
-          const o = this.orbs[k];
+          const o = this.orbs[k]!;
           if (o.claimAt >= 0 || this.t < o.born) continue;
           const R = ORB_RADIUS + SHOT_RADIUS;
           if ((o.x - s.x) ** 2 + (o.y - s.y) ** 2 < R * R) {
@@ -1095,6 +1074,7 @@ export class Game {
     s.age += dt;
     if (!s.inOpen && s.age > 2) {
       this.shot = null;
+      this.blotIgnore = null;
       return;
     }
     if (s.age > SHOT_MAX_AGE) {
@@ -1131,7 +1111,7 @@ export class Game {
     let ll = Math.hypot(lx, ly);
     if (ll < 0.5) {
       // dead centre: pick a side
-      const side = Math.random() < 0.5 ? 1 : -1;
+      const side = this.rand() < 0.5 ? 1 : -1;
       lx = -s.vy * side;
       ly = s.vx * side;
       ll = 1;
@@ -1150,6 +1130,16 @@ export class Game {
         ly = -ly;
         px = qx;
         py = qy;
+      } else {
+        // Narrow corridor: both sides are blocked, so park on the nearest EMPTY cell.
+        const e = grid.nearestEmpty(px, py, 8) ?? grid.nearestEmpty(qx, qy, 8) ?? grid.nearestEmpty(w.x, w.y, 12);
+        if (e) {
+          px = e[0];
+          py = e[1];
+        } else {
+          px = w.x;
+          py = w.y;
+        }
       }
     }
     w.x = px;
@@ -1168,9 +1158,10 @@ export class Game {
     const hx = s.x + lx * (park - w.r);
     const hy = s.y + ly * (park - w.r);
     this.particles.burst(hx, hy, 14, 320, 0.45, 3.5, [0.9, 0.95, 1], P_GLOW);
-    this.sparks(hx, hy, lx, ly, PALETTE[s.color], 8);
+    this.sparks(hx, hy, lx, ly, paletteAt(s.color), 8);
     this.ripples.push({ x: hx, y: hy, t0: this.t, amp: 0.55 });
     this.trauma = Math.min(1, this.trauma + 0.18);
+    this.triggerHitStop(HIT_STOP_KNOCK);
     this.events.push({ type: 'knock' });
   }
 
@@ -1190,12 +1181,13 @@ export class Game {
   private seal() {
     const s = this.shot!;
     this.shot = null;
+    this.blotIgnore = null;
     const t = this.t;
     const grid = this.grid;
     const trail = grid.sealWet(t);
-    // Wisps wearing the shot's colour, trapped in a small pocket, don't hold
-    // it open: if no other wisp shares it, it floods and they pop. In a big
-    // pocket they count like any other wisp.
+    // Wisps wearing the shot's colour (or any colour for Prism), trapped in a
+    // small pocket, don't hold it open: if no other wisp shares it, it floods
+    // and they pop. In a big pocket they count like any other wisp.
     const popLimit = Math.round(grid.interior * POP_POCKET);
     const seeds: number[] = [];
     const matched: Wisp[] = [];
@@ -1208,7 +1200,7 @@ export class Game {
         const e = grid.nearestEmpty(w.x, w.y, 6);
         i = e ? grid.cellIndex(e[0], e[1]) : -1;
       }
-      if (w.color === s.color && t >= w.born) {
+      if ((s.prism || w.color === s.color) && t >= w.born) {
         if (grid.pocketSize(i, popLimit) <= popLimit) {
           matched.push(w);
           matchedCell.push(i);
@@ -1219,11 +1211,12 @@ export class Game {
       }
       seeds.push(i);
     }
-    const res = grid.capture(seeds, trail, t, s.color);
-    const c = PALETTE[s.color];
+    const res = grid.capture(seeds, trail, t, s.color, this.rand);
+    const c = paletteAt(s.color);
     this.ripples.push({ x: s.x, y: s.y, t0: t, amp: 0.8 });
 
     if (res.total === 0) {
+      this.popStreak = 0;
       if (this.phase === 'playing')
         for (const w of hints)
           this.events.push({ type: 'popup', x: w.x, y: w.y - 28, text: 'Trap it smaller', color: s.color, size: 0.55 });
@@ -1232,13 +1225,25 @@ export class Game {
       return;
     }
 
-    const bounceMult = SCORE_MULT;
-    const multiMult = 1 + 0.25 * (res.regions.length - 1);
-    let gained = 0;
-    for (const r of res.regions) {
-      const mult = bounceMult * multiMult;
-      const pts = Math.max(5, Math.round((r.cells * mult) / 5) * 5);
-      gained += pts;
+    // Matching wisps sealed into the new territory pop when the colour reaches them.
+    const poppedWisps: Wisp[] = [];
+    for (let k = 0; k < matched.length; k++) {
+      const w = matched[k]!;
+      const i = matchedCell[k]!;
+      if (i < 0 || grid.state[i] !== SOLID) continue; // its pocket stayed open
+      w.popAt = Math.max(t, grid.revealAt[i]!) + 0.05;
+      poppedWisps.push(w);
+    }
+    const pops = poppedWisps.length;
+    if (pops > 0) this.popStreak++;
+    else this.popStreak = 0;
+
+    const scored = scoreCapture(res.regions, s.deflections, pops, this.popStreak);
+    let gained = scored.total;
+
+    for (let idx = 0; idx < res.regions.length; idx++) {
+      const r = res.regions[idx]!;
+      const pts = scored.regionPoints[idx] ?? 0;
       if (this.phase === 'playing' && r.cells > 4) {
         const size = clamp(0.8 + Math.sqrt(r.cells) / 60, 0.8, 1.8);
         this.events.push({ type: 'popup', x: r.cx, y: r.cy, text: `+${pts}`, color: s.color, size });
@@ -1247,18 +1252,38 @@ export class Game {
       this.ripples.push({ x: r.cx, y: r.cy, t0: t + 0.1, amp: clamp(r.cells / 1500, 0.3, 1) });
     }
 
-    // Matching wisps sealed into the new territory pop when the colour reaches them.
-    let pops = 0;
-    for (let k = 0; k < matched.length; k++) {
-      const w = matched[k];
-      const i = matchedCell[k];
-      if (i < 0 || grid.state[i] !== SOLID) continue; // its pocket stayed open
-      w.popAt = Math.max(t, grid.revealAt[i]) + 0.05;
-      pops++;
-      const pts = Math.round(POP_POINTS * bounceMult);
-      gained += pts;
+    if (scored.trick) {
+      this.events.push({ type: 'trick' });
+      const r0 = res.regions[0];
+      if (this.phase === 'playing' && r0) {
+        this.events.push({ type: 'popup', x: r0.cx, y: r0.cy - 28, text: 'Trick shot!', color: -1, size: 0.72 });
+      }
+    }
+
+    for (const w of poppedWisps) {
       if (this.phase === 'playing')
-        this.events.push({ type: 'popup', x: w.x, y: w.y - 30, text: `Pop! +${pts}`, color: s.color, size: 0.85 });
+        this.events.push({ type: 'popup', x: w.x, y: w.y - 30, text: `Pop! +${scored.popEach}`, color: s.color, size: 0.85 });
+    }
+    const firstPopped = poppedWisps[0];
+    if (this.phase === 'playing' && scored.multiPopBonus > 0 && firstPopped) {
+      this.events.push({
+        type: 'popup',
+        x: firstPopped.x,
+        y: firstPopped.y - 56,
+        text: `${scored.multiPopLabel} +${scored.multiPopBonus}`,
+        color: -1,
+        size: 0.95,
+      });
+    }
+    if (this.phase === 'playing' && scored.streakBonus > 0 && firstPopped) {
+      this.events.push({
+        type: 'popup',
+        x: firstPopped.x,
+        y: firstPopped.y - (scored.multiPopBonus > 0 ? 80 : 56),
+        text: `${this.popStreak}x Streak! +${scored.streakBonus}`,
+        color: -1,
+        size: 0.8,
+      });
     }
 
     // Pegs swallowed by the new territory pop for a bonus.
@@ -1266,20 +1291,30 @@ export class Game {
       if (p.absorbedAt >= 0) continue;
       const i = grid.cellIndex(p.x, p.y);
       if (i >= 0 && grid.state[i] !== EMPTY) {
-        p.absorbedAt = t + Math.max(0, grid.revealAt[i] - t);
+        p.absorbedAt = t + Math.max(0, grid.revealAt[i]! - t);
         gained += 150;
         if (this.phase === 'playing') this.events.push({ type: 'popup', x: p.x, y: p.y - 10, text: '+150', color: 0, size: 0.75 });
         this.events.push({ type: 'absorb' });
       }
     }
 
-    for (const ob of [...this.spinners, ...this.wells]) {
-      if (ob.absorbedAt >= 0) continue;
-      const i = grid.cellIndex(ob.x, ob.y);
+    for (const sp of this.spinners) {
+      if (sp.absorbedAt >= 0) continue;
+      const i = grid.cellIndex(sp.x, sp.y);
       if (i >= 0 && grid.state[i] !== EMPTY) {
-        ob.absorbedAt = t + Math.max(0, grid.revealAt[i] - t);
+        sp.absorbedAt = t + Math.max(0, grid.revealAt[i]! - t);
         gained += 200;
-        if (this.phase === 'playing') this.events.push({ type: 'popup', x: ob.x, y: ob.y - 10, text: '+200', color: 0, size: 0.8 });
+        if (this.phase === 'playing') this.events.push({ type: 'popup', x: sp.x, y: sp.y - 10, text: '+200', color: 0, size: 0.8 });
+        this.events.push({ type: 'absorb' });
+      }
+    }
+    for (const wl of this.wells) {
+      if (wl.absorbedAt >= 0) continue;
+      const i = grid.cellIndex(wl.x, wl.y);
+      if (i >= 0 && grid.state[i] !== EMPTY) {
+        wl.absorbedAt = t + Math.max(0, grid.revealAt[i]! - t);
+        gained += 200;
+        if (this.phase === 'playing') this.events.push({ type: 'popup', x: wl.x, y: wl.y - 10, text: '+200', color: 0, size: 0.8 });
         this.events.push({ type: 'absorb' });
       }
     }
@@ -1287,13 +1322,14 @@ export class Game {
     for (const o of this.orbs) {
       if (o.claimAt >= 0) continue;
       const i = grid.cellIndex(o.x, o.y);
-      if (i >= 0 && grid.state[i] !== EMPTY) o.claimAt = t + Math.max(0, grid.revealAt[i] - t);
+      if (i >= 0 && grid.state[i] !== EMPTY) o.claimAt = t + Math.max(0, grid.revealAt[i]! - t);
     }
 
     if (this.phase === 'playing') {
       this.score += gained;
       this.stats.captured += res.total;
       this.stats.best = Math.max(this.stats.best, res.total);
+      if (res.total >= grid.interior * 0.25) this.triggerHitStop(HIT_STOP_BIG);
     }
     this.trauma = Math.min(1, this.trauma + clamp(Math.sqrt(res.total) / 90, 0.08, 0.5));
     for (const i of trail) {
@@ -1302,7 +1338,15 @@ export class Game {
         this.particles.spawn(x, y, rand(-60, 60), rand(-60, 60), rand(0.3, 0.7), rand(2, 4), c, P_GLOW, 3);
       }
     }
-    this.events.push({ type: 'capture', cells: res.total, reveal: res.revealDuration, pops, regions: res.regions.length });
+    this.events.push({
+      type: 'capture',
+      cells: res.total,
+      reveal: res.revealDuration,
+      pops,
+      regions: res.regions.length,
+      combo: Math.max(1, this.popStreak),
+      trick: scored.trick,
+    });
 
     if (this.phase === 'playing') {
       const left = this.wisps.some((w) => w.popAt < 0);
@@ -1323,11 +1367,13 @@ export class Game {
   private breakTrail(w: Wisp) {
     const s = this.shot;
     this.shot = null;
-    const cells = this.grid.breakWet(this.t, this.t - INK_CURE_TIME);
+    this.blotIgnore = null;
+    this.popStreak = 0;
+    const cells = this.grid.breakWet(this.t, this.t - this.cureTime());
     const color = s ? s.color : 1;
-    const c = PALETTE[color];
+    const c = paletteAt(color);
     for (let k = 0; k < cells.length; k += 2) {
-      const [x, y] = this.grid.cellCenter(cells[k]);
+      const [x, y] = this.grid.cellCenter(cells[k]!);
       const a = rand(0, Math.PI * 2);
       const sp = rand(20, 160);
       this.particles.spawn(x, y, Math.cos(a) * sp, Math.sin(a) * sp - 60, rand(0.5, 1.1), rand(2, 4.5), c, P_INK, 1.2, 600);
@@ -1338,7 +1384,7 @@ export class Game {
     if (cells.length > 0) {
       const n = Math.min(7, Math.max(3, Math.ceil(cells.length / 10)));
       for (let k = 0; k < n; k++) {
-        const [x, y] = this.grid.cellCenter(cells[(Math.random() * cells.length) | 0]);
+        const [x, y] = this.grid.cellCenter(cells[(Math.random() * cells.length) | 0]!);
         const a = rand(0, Math.PI * 2);
         const sp = rand(30, 140);
         this.drops.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, z: 0, vz: rand(70, 160), size: rand(2, 3.6), color });
@@ -1396,29 +1442,57 @@ export class Game {
   private levelClear() {
     this.phase = 'clearing';
     this.phaseTime = 0;
-    const filled = Math.round(this.grid.fillAll(this.t, this.queue[0]) / 2);
-    const lifeBonus = this.lives * 500;
-    const levelBonus = this.level * 1000;
-    const shotBonus = Math.max(0, 12 - this.stats.shots) * 200;
-    const popBonus = this.allPopped ? ALL_POPPED_BONUS : 0;
-    this.clearBonus = lifeBonus + levelBonus + shotBonus + filled + popBonus;
+    const filledCells = this.grid.fillAll(this.t, this.queue[0] ?? 1, this.rand);
+    let unclaimedOrbs = 0;
+    for (const o of this.orbs) {
+      if (o.claimAt >= 0) continue;
+      unclaimedOrbs++;
+      this.particles.burst(o.x, o.y, 20, 260, 0.6, 4, POWER_RGB[o.kind], P_GLOW);
+    }
+    const breakdown = scoreLevelClear({
+      level: this.level,
+      lives: this.lives,
+      shots: this.stats.shots,
+      filledCells,
+      allPopped: this.allPopped,
+      breaks: this.stats.breaks,
+      unclaimedOrbs,
+    });
+    this.clearBonus = breakdown.total;
     this.score += this.clearBonus;
     // bank the score now, so a run abandoned after this still counts
     this.save.recordScore(this.score);
+    if (this.daily) {
+      this.dailyCleared = Math.max(this.dailyCleared, this.level);
+      if (this.level >= DAILY_LEVELS) {
+        this.dailyDone = true;
+        this.save.recordDaily({
+          date: this.dailyDate,
+          score: this.score,
+          cleared: DAILY_LEVELS,
+          lives: Math.max(0, this.lives),
+        });
+      }
+    } else {
+      this.save.setRun({
+        level: this.level + 1,
+        score: this.score,
+        lives: Math.min(this.lives + 1, MAX_LIVES),
+        hardCharges: this.hardCharges,
+        bestBefore: this.bestBeforeRun,
+      });
+    }
     if (this.allPopped)
       this.events.push({ type: 'popup', x: WORLD_W / 2, y: ARENA_H * 0.45, text: 'All wisps popped!', color: -1, size: 1.1 });
     this.wisps.forEach((w, i) => {
       if (w.popAt < 0) w.popAt = this.t + 0.5 + i * 0.22;
     });
-    for (const p of this.pegs) if (p.absorbedAt < 0) p.absorbedAt = this.t + 0.3 + Math.random() * 0.8;
-    for (const ob of [...this.spinners, ...this.wells]) if (ob.absorbedAt < 0) ob.absorbedAt = this.t + 0.3 + Math.random() * 0.8;
-    for (const o of this.orbs) {
-      if (o.claimAt >= 0) continue;
-      this.particles.burst(o.x, o.y, 20, 260, 0.6, 4, POWER_RGB[o.kind], P_GLOW);
-      this.score += 100;
-    }
+    for (const p of this.pegs) if (p.absorbedAt < 0) p.absorbedAt = this.t + 0.3 + this.rand() * 0.8;
+    for (const sp of this.spinners) if (sp.absorbedAt < 0) sp.absorbedAt = this.t + 0.3 + this.rand() * 0.8;
+    for (const wl of this.wells) if (wl.absorbedAt < 0) wl.absorbedAt = this.t + 0.3 + this.rand() * 0.8;
     this.orbs = [];
     this.freezeUntil = 0;
+    this.quickDryUntil = 0;
     this.events.push({ type: 'levelclear', bonus: this.clearBonus });
   }
 
@@ -1426,14 +1500,16 @@ export class Game {
     const grid = this.grid;
     const n = this.contactTmp;
     const t = this.t;
+    const cure = this.cureTime();
     for (let wi = 0; wi < this.wisps.length; wi++) {
-      const w = this.wisps[wi];
+      const w = this.wisps[wi]!;
       w.px = w.x;
       w.py = w.y;
       if (w.popAt >= 0 && t >= w.popAt) {
         this.particles.burst(w.x, w.y, 40, 380, 0.8, 5, [0.85, 0.95, 1], P_GLOW);
         this.ripples.push({ x: w.x, y: w.y, t0: t, amp: 0.7 });
-        this.events.push({ type: 'wisp-pop', i: wi });
+        this.triggerHitStop(HIT_STOP_POP);
+        this.events.push({ type: 'wisp-pop', i: wi, combo: Math.max(1, this.popStreak) });
         this.wisps.splice(wi, 1);
         wi--;
         continue;
@@ -1459,7 +1535,7 @@ export class Game {
         // a freshly knocked hunter is dazed and doesn't steer
         // grace: hunters only notice a shot once it has been out a moment (longer on their first levels)
         const grace = this.level <= 8 ? 0.9 : 0.45;
-        const target = shot && shot.inOpen && !hardInk && w.kick <= 0 && shot.age > grace ? this.nearestWet(w.x, w.y) : null;
+        const target = shot && shot.inOpen && !hardInk && w.kick <= 0 && shot.age > grace ? this.findNearestWet(w.x, w.y) : null;
         w.hunting = Math.max(0, Math.min(1, w.hunting + (target ? dt * 3 : -dt * 2)));
         if (target) {
           const desired = Math.atan2(target[1] - w.y, target[0] - w.x);
@@ -1496,7 +1572,7 @@ export class Game {
       const nx = w.x + w.vx * wdt;
       const ny = w.y + w.vy * wdt;
       // wisps bounce off territory, cured ink, and all of a hard-ink ribbon
-      if (grid.contact(nx, ny, w.r, n, hardInk, this.t - INK_CURE_TIME)) {
+      if (grid.contact(nx, ny, w.r, n, hardInk, t - cure)) {
         const dot = w.vx * n.nx + w.vy * n.ny;
         if (dot < 0) {
           w.vx -= 2 * dot * n.nx;
@@ -1513,28 +1589,35 @@ export class Game {
       }
       // pegs, bumpers, spinners, well cores
       const hit = this.collideBody(w, w.r);
-      if (hit !== HIT_NONE) {
-        const i = this.hitIndex;
-        if (hit === HIT_BUMPER) {
+      if (hit.kind !== HIT_NONE) {
+        const i = hit.index;
+        if (hit.kind === HIT_BUMPER) {
           const p = this.pegs[i];
           const sp = Math.max(BUMPER_KICK, Math.hypot(w.vx, w.vy));
-          w.vx = this.hitNx * sp;
-          w.vy = this.hitNy * sp;
+          w.vx = hit.nx * sp;
+          w.vy = hit.ny * sp;
           w.kick = Math.max(w.kick, KNOCK_TIME * 0.7);
-          p.flash = 1;
-          p.wobV += 10;
-          this.impact(w, this.hitNx, this.hitNy, sp * 0.8);
+          if (p) {
+            p.flash = 1;
+            p.wobV += 10;
+          }
+          this.impact(w, hit.nx, hit.ny, sp * 0.8);
           this.events.push({ type: 'bumper' });
         } else {
-          if (hit === HIT_SPINNER) {
+          if (hit.kind === HIT_SPINNER) {
             // the bar's surface is moving: it swats the wisp along
             const sp = this.spinners[i];
-            const sw = sp.w * (this.frozen() ? 0.3 : 1);
-            w.vx += -sw * (this.cy - sp.y) * 1.6;
-            w.vy += sw * (this.cx - sp.x) * 1.6;
-            sp.flash = Math.max(sp.flash, 0.5);
-          } else if (hit === HIT_PEG) this.pegs[i].wobV += 4;
-          if (this.hitSpeed > 0) this.impact(w, this.hitNx, this.hitNy, this.hitSpeed);
+            if (sp) {
+              const sw = sp.w * (this.frozen() ? 0.3 : 1);
+              w.vx += -sw * (this.spinPt.y - sp.y) * 1.6;
+              w.vy += sw * (this.spinPt.x - sp.x) * 1.6;
+              sp.flash = Math.max(sp.flash, 0.5);
+            }
+          } else if (hit.kind === HIT_PEG) {
+            const p = this.pegs[i];
+            if (p) p.wobV += 4;
+          }
+          if (hit.speed > 0) this.impact(w, hit.nx, hit.ny, hit.speed);
         }
       }
       // never rest inside territory (collisions can push a wisp into it)
@@ -1547,7 +1630,7 @@ export class Game {
       }
 
       // touching still-soft wet ink splashes the trail (cured or hard ink just repels)
-      if (shot && !hardInk && grid.wetNear(w.x, w.y, w.r * 0.85, this.t - INK_CURE_TIME)) {
+      if (shot && !hardInk && grid.wetNear(w.x, w.y, w.r * 0.85, t - cure)) {
         this.breakTrail(w);
       }
 
@@ -1561,10 +1644,10 @@ export class Game {
 
     // wisp vs wisp: equal-mass elastic collisions
     for (let i = 0; i < this.wisps.length; i++) {
-      const a = this.wisps[i];
+      const a = this.wisps[i]!;
       if (t < a.born || a.popAt >= 0) continue;
       for (let j = i + 1; j < this.wisps.length; j++) {
-        const b = this.wisps[j];
+        const b = this.wisps[j]!;
         if (t < b.born || b.popAt >= 0) continue;
         const dx = b.x - a.x;
         const dy = b.y - a.y;
@@ -1601,15 +1684,15 @@ export class Game {
     }
   }
 
-  /** Nearest wet-ink cell centre to (x, y), sampling long trails sparsely. */
-  private nearestWet(x: number, y: number): [number, number] | null {
+  /** Nearest still-soft wet-ink cell centre to (x, y), sampling long trails sparsely. */
+  findNearestWet(x: number, y: number): [number, number] | null {
     // wetList is in the order the ink was laid, so the still-soft ink (the
     // only kind a hunter can splash) is its newest tail; cured ink isn't prey
     const L = this.grid.wetList;
     const wetAt = this.grid.wetAt;
-    const softAfter = this.t - INK_CURE_TIME;
+    const softAfter = this.t - this.cureTime();
     let from = L.length;
-    while (from > 0 && wetAt[L[from - 1]] > softAfter) from--;
+    while (from > 0 && wetAt[L[from - 1]!]! > softAfter) from--;
     const n = L.length - from;
     if (n === 0) return null;
     const stride = Math.max(1, Math.floor(n / 160));
@@ -1617,7 +1700,7 @@ export class Game {
     let by = 0;
     let bd = Infinity;
     for (let k = from; k < L.length; k += stride) {
-      const i = L[k];
+      const i = L[k]!;
       const cx = ((i % GW) + 0.5) * CELL;
       const cy = (Math.floor(i / GW) + 0.5) * CELL;
       const d = (cx - x) ** 2 + (cy - y) ** 2;
@@ -1638,8 +1721,9 @@ export class Game {
     w.biteCd = 0.6;
     if (eaten.length === 0) return;
     for (let k = 0; k < eaten.length; k += 2) {
-      const [x, y] = this.grid.cellCenter(eaten[k]);
-      const c = PALETTE[this.grid.color[eaten[k]]];
+      const cell = eaten[k]!;
+      const [x, y] = this.grid.cellCenter(cell);
+      const c = paletteAt(this.grid.color[cell]!);
       this.particles.spawn(
         x,
         y,
@@ -1664,7 +1748,7 @@ export class Game {
     const t = this.t;
     let free = 0;
     for (let i = 0; i < this.orbs.length; i++) {
-      const o = this.orbs[i];
+      const o = this.orbs[i]!;
       o.px = o.x;
       o.py = o.y;
       if (o.claimAt >= 0) {
@@ -1705,7 +1789,7 @@ export class Game {
 
   /**
    * Fire a claimed orb's power. `shot` is the ribbon that hit it, if any:
-   * hard ink collected that way hardens the rest of that very ribbon.
+   * hard ink / prism collected that way apply to that very ribbon.
    */
   private applyPower(o: PowerOrb, shot: Shot | null = null) {
     const c = POWER_RGB[o.kind];
@@ -1721,11 +1805,31 @@ export class Game {
         shot.hard = true;
         label = 'Hard ink: this ribbon!';
       } else {
-        this.hardCharges = Math.min(this.hardCharges + 1, 3);
+        this.hardCharges = Math.min(this.hardCharges + 1, MAX_HARD_CHARGES);
         label = 'Hard ink +1';
       }
+    } else if (o.kind === 'prism') {
+      if (shot && !shot.prism) {
+        shot.prism = true;
+        label = 'Prism: any color!';
+      } else {
+        this.prismReady = true;
+        label = 'Prism ink!';
+      }
+    } else if (o.kind === 'quickdry') {
+      this.quickDryUntil = Math.max(this.quickDryUntil, this.t) + QUICK_DRY_TIME;
+      label = 'Quick-dry!';
+    } else if (o.kind === 'blot') {
+      if (shot) {
+        this.grid.stampSolid(o.x, o.y, 26, this.t, shot.color);
+        this.blotIgnore = { x: o.x, y: o.y, r: 26 + SHOT_COLLIDE + CELL };
+        label = 'Ink blot!';
+      } else {
+        this.score += 250;
+        label = '+250 Blot!';
+      }
     } else {
-      this.lives = Math.min(this.lives + 1, 6);
+      this.lives = Math.min(this.lives + 1, MAX_LIVES);
       this.events.push({ type: 'lives' });
       label = '+1 drop';
     }
@@ -1746,13 +1850,18 @@ export class Game {
       sp.pa = sp.angle;
       if (sp.absorbedAt < 0) sp.angle += sp.w * dt * slow;
       sp.flash = Math.max(0, sp.flash - dt * 3);
+      if (sp.absorbedAt >= 0 && !sp.popped && this.t >= sp.absorbedAt) {
+        sp.popped = true;
+        this.particles.burst(sp.x, sp.y, 32, 340, 0.8, 4.5, [1, 0.9, 1], P_GLOW);
+        this.ripples.push({ x: sp.x, y: sp.y, t0: this.t, amp: 0.6 });
+      }
     }
-    for (const w of this.wells) w.flash = Math.max(0, w.flash - dt * 2.5);
-    for (const ob of [...this.spinners, ...this.wells]) {
-      if (ob.absorbedAt >= 0 && !ob.popped && this.t >= ob.absorbedAt) {
-        ob.popped = true;
-        this.particles.burst(ob.x, ob.y, 32, 340, 0.8, 4.5, [1, 0.9, 1], P_GLOW);
-        this.ripples.push({ x: ob.x, y: ob.y, t0: this.t, amp: 0.6 });
+    for (const wl of this.wells) {
+      wl.flash = Math.max(0, wl.flash - dt * 2.5);
+      if (wl.absorbedAt >= 0 && !wl.popped && this.t >= wl.absorbedAt) {
+        wl.popped = true;
+        this.particles.burst(wl.x, wl.y, 32, 340, 0.8, 4.5, [1, 0.9, 1], P_GLOW);
+        this.ripples.push({ x: wl.x, y: wl.y, t0: this.t, amp: 0.6 });
       }
     }
     for (const p of this.pegs) {
@@ -1782,7 +1891,7 @@ export class Game {
     // wander the launcher around the walls
     const L = this.launcher;
     if (!this.shot && this.demoTimer < 0.9 && this.demoTimer + dt >= 0.9) {
-      L.targetS = wrapS(L.s + rand(-0.3, 0.3) * TRACK_LENGTH);
+      L.targetS = wrapS(L.s + randRange(-0.3, 0.3, this.rand) * TRACK_LENGTH);
     }
     const target = Math.atan2(L.ny, L.nx) + Math.sin(this.t * 0.7) * 0.9;
     let da = target - L.angle;
@@ -1790,40 +1899,57 @@ export class Game {
     L.angle = this.clampAim(L.angle + da * Math.min(1, dt * 3));
     if (this.demoTimer <= 0 && !this.shot) {
       this.fire();
-      this.demoTimer = rand(1.8, 2.8);
+      this.demoTimer = randRange(1.8, 2.8, this.rand);
     }
   }
 
   // ---------------------------------------------------------------- queries
 
-  /** Trace the path the next shot will take, for the dotted aiming guide. */
   /**
    * Which wisps would the shot as aimed pop? Trace it like predict(), draw its
    * ink into a what-if copy of the board, then apply seal()'s rule: a wisp
-   * wearing the loaded colour pops if its pocket is small enough and no other
-   * wisp holds that pocket open. Wisps keep moving while the shot flies, so
-   * this is a strong hint, not a promise.
+   * wearing the loaded colour (or any colour with Prism) pops if its pocket is
+   * small enough and no other wisp holds that pocket open.
    */
   private updatePopPreview() {
-    if (this.t - this.previewAt < 0.08) return;
-    this.previewAt = this.t;
     const out = this.popPreview;
-    out.length = 0;
-    if (this.phase !== 'playing' || this.shot || this.wipe) return;
-    const color = this.queue[0];
-    if (!this.wisps.some((w) => w.popAt < 0 && w.color === color && this.t >= w.born)) return;
+    if (!this.aimPreviewEnabled || this.phase !== 'playing' || this.shot || this.wipe) {
+      out.length = 0;
+      this.previewCache.gridVer = -1;
+      return;
+    }
+    const L = this.launcher;
+    const color = this.queue[0] ?? -1;
+    const prism = this.prismReady;
     const grid = this.grid;
+    const cache = this.previewCache;
+    const changed =
+      cache.s !== L.s ||
+      cache.angle !== L.angle ||
+      cache.color !== color ||
+      cache.prism !== prism ||
+      cache.gridVer !== grid.version ||
+      cache.bounces !== this.bounces;
+    if (!changed && this.t - this.previewAt < 0.08) return;
+    this.previewAt = this.t;
+    cache.s = L.s;
+    cache.angle = L.angle;
+    cache.color = color;
+    cache.prism = prism;
+    cache.gridVer = grid.version;
+    cache.bounces = this.bounces;
+
+    out.length = 0;
+    if (!this.wisps.some((w) => w.popAt < 0 && this.t >= w.born && (prism || w.color === color))) return;
     const st = this.previewState;
     st.set(grid.state);
-    const L = this.launcher;
     const dx = Math.cos(L.angle);
     const dy = Math.sin(L.angle);
     const [ox, oy] = this.launchOrigin(dx, dy);
     const m: Mover = { x: ox, y: oy, vx: dx, vy: dy, inOpen: false, contacts: 0 };
-    const hits = [this.pegHit, this.spinHit, this.wellHit];
     let landed = false;
     for (let i = 0; i < 2600; i++) {
-      const r = this.moveShot(m, 2, this.bounces);
+      const r = this.moveShot(m, 2, this.bounces, undefined, this.previewSpinPt);
       if (m.inOpen) grid.stampInto(st, m.x, m.y, TRAIL_STAMP);
       if (r === END) {
         grid.stampInto(st, m.x + m.vx * 3, m.y + m.vy * 3, TRAIL_STAMP);
@@ -1832,25 +1958,26 @@ export class Game {
       }
       if (!m.inOpen && i * 2 > 1600) break;
     }
-    [this.pegHit, this.spinHit, this.wellHit] = hits;
     if (!landed) return;
     const limit = Math.round(grid.interior * POP_POCKET);
     for (const w of this.wisps) {
-      if (w.popAt >= 0 || w.color !== color || this.t < w.born) continue;
+      if (w.popAt >= 0 || this.t < w.born || (!prism && w.color !== color)) continue;
       const i = grid.cellIndex(w.x, w.y);
       if (i < 0 || st[i] !== EMPTY) continue; // the ribbon would run into it: a splash, not a pop
       if (grid.pocketSizeIn(st, i, limit) > limit) continue;
       // any wisp that isn't popping with it holds the pocket open
       const held = this.wisps.some(
-        (o) => o !== w && o.popAt < 0 && (o.color !== color || this.t < o.born) && grid.inLastPocket(grid.cellIndex(o.x, o.y)),
+        (o) => o !== w && o.popAt < 0 && (this.t < o.born || (!prism && o.color !== color)) && grid.inLastPocket(grid.cellIndex(o.x, o.y)),
       );
       if (!held) out.push(w);
     }
   }
 
-  predict(out: number[], marks: number[]): number {
+  /** Trace the path the next shot will take, for the dotted aiming guide. */
+  predict(out: number[], marks: number[], open?: number[]): number {
     out.length = 0;
     marks.length = 0;
+    if (open) open.length = 0;
     const L = this.launcher;
     const dx = Math.cos(L.angle);
     const dy = Math.sin(L.angle);
@@ -1859,11 +1986,11 @@ export class Game {
     const spacing = 16;
     let acc = 0;
     let travelled = 0;
-    const saveHit = this.pegHit;
     for (let i = 0; i < 2600; i++) {
-      const r = this.moveShot(m, 2, this.bounces);
+      const r = this.moveShot(m, 2, this.bounces, undefined, this.previewSpinPt);
       travelled += 2;
-      if (r === BOUNCE || r === PEG) marks.push(m.x, m.y, r === BOUNCE ? 1 : 0);
+      if (r === BOUNCE) marks.push(m.x, m.y, 1);
+      else if (r === PEG || r === SPIN || r === CORE) marks.push(m.x, m.y, 0);
       if (r === END) {
         marks.push(m.x + m.vx * 3, m.y + m.vy * 3, 2);
         break;
@@ -1873,9 +2000,9 @@ export class Game {
       if (acc >= spacing) {
         acc -= spacing;
         out.push(m.x, m.y, travelled);
+        if (open) open.push(m.inOpen ? 1 : 0);
       }
     }
-    this.pegHit = saveHit;
     return travelled;
   }
 
@@ -1885,20 +2012,28 @@ export class Game {
 
   /**
    * Deal the next ink. Usually a colour some live wisp wears, so a pop is
-   * always within reach; otherwise any of the level's colours. Avoids long
-   * runs of the same colour.
+   * always within reach; otherwise any of the level's colours. Guarantees no
+   * adjacent duplicates whenever a distinct colour exists in the eligible pool.
    */
-  private randomInk() {
+  dealInk(): number {
     const live = this.wisps.filter((w) => w.popAt < 0 && w.color > 0);
     const pool = this.levelColors;
-    let c: number;
-    let tries = 0;
-    do {
-      c =
-        live.length > 0 && (this.level <= 2 || Math.random() < QUEUE_MATCH)
-          ? live[(Math.random() * live.length) | 0].color
-          : pool[(Math.random() * pool.length) | 0];
-    } while (this.queue.length > 0 && c === this.queue[this.queue.length - 1] && Math.random() < 0.5 && tries++ < 6);
-    return c;
+    const prev = this.queue.length > 0 ? this.queue[this.queue.length - 1] : -1;
+
+    if (this.level <= 2 && live.length > 0) {
+      const liveAlt = live.filter((w) => w.color !== prev);
+      if (liveAlt.length > 0) return liveAlt[(this.rand() * liveAlt.length) | 0]!.color;
+      return live[(this.rand() * live.length) | 0]!.color;
+    }
+
+    if (live.length > 0 && this.rand() < QUEUE_MATCH) {
+      const liveAlt = live.filter((w) => w.color !== prev);
+      if (liveAlt.length > 0) return liveAlt[(this.rand() * liveAlt.length) | 0]!.color;
+      if (pool.length <= 1) return live[(this.rand() * live.length) | 0]!.color;
+    }
+
+    const poolAlt = pool.filter((c) => c !== prev);
+    if (poolAlt.length > 0) return poolAlt[(this.rand() * poolAlt.length) | 0]!;
+    return pool[(this.rand() * pool.length) | 0] ?? 1;
   }
 }

@@ -5,6 +5,7 @@ export const P_INK = 1; // opaque ink droplet
 export class Particles {
   readonly max: number;
   count = 0;
+  private cursor = 0;
   x: Float32Array;
   y: Float32Array;
   vx: Float32Array;
@@ -39,8 +40,9 @@ export class Particles {
   spawn(x: number, y: number, vx: number, vy: number, life: number, size: number, c: readonly number[], kind = P_GLOW, drag = 2, grav = 0) {
     let i = this.count;
     if (i >= this.max) {
-      // Recycle a random old particle rather than dropping the new one.
-      i = (Math.random() * this.max) | 0;
+      // Overwrite deterministically in ring order rather than dropping the new particle.
+      i = this.cursor;
+      this.cursor = (this.cursor + 1) % this.max;
     } else {
       this.count++;
     }
@@ -51,9 +53,9 @@ export class Particles {
     this.life[i] = life;
     this.maxLife[i] = life;
     this.size[i] = size;
-    this.r[i] = c[0];
-    this.g[i] = c[1];
-    this.b[i] = c[2];
+    this.r[i] = c[0] ?? 0;
+    this.g[i] = c[1] ?? 0;
+    this.b[i] = c[2] ?? 0;
     this.kind[i] = kind;
     this.drag[i] = drag;
     this.grav[i] = grav;
@@ -81,38 +83,42 @@ export class Particles {
   update(dt: number) {
     let i = 0;
     while (i < this.count) {
-      this.life[i] -= dt;
-      if (this.life[i] <= 0) {
+      const life = this.life[i]! - dt;
+      this.life[i] = life;
+      if (life <= 0) {
         this.copy(this.count - 1, i);
         this.count--;
         continue;
       }
-      const d = Math.exp(-this.drag[i] * dt);
-      this.vx[i] *= d;
-      this.vy[i] = this.vy[i] * d + this.grav[i] * dt;
-      this.x[i] += this.vx[i] * dt;
-      this.y[i] += this.vy[i] * dt;
+      const d = Math.exp(-this.drag[i]! * dt);
+      const vx = this.vx[i]! * d;
+      const vy = this.vy[i]! * d + this.grav[i]! * dt;
+      this.vx[i] = vx;
+      this.vy[i] = vy;
+      this.x[i] = this.x[i]! + vx * dt;
+      this.y[i] = this.y[i]! + vy * dt;
       i++;
     }
   }
 
   clear() {
     this.count = 0;
+    this.cursor = 0;
   }
 
   private copy(from: number, to: number) {
-    this.x[to] = this.x[from];
-    this.y[to] = this.y[from];
-    this.vx[to] = this.vx[from];
-    this.vy[to] = this.vy[from];
-    this.life[to] = this.life[from];
-    this.maxLife[to] = this.maxLife[from];
-    this.size[to] = this.size[from];
-    this.r[to] = this.r[from];
-    this.g[to] = this.g[from];
-    this.b[to] = this.b[from];
-    this.drag[to] = this.drag[from];
-    this.grav[to] = this.grav[from];
-    this.kind[to] = this.kind[from];
+    this.x[to] = this.x[from]!;
+    this.y[to] = this.y[from]!;
+    this.vx[to] = this.vx[from]!;
+    this.vy[to] = this.vy[from]!;
+    this.life[to] = this.life[from]!;
+    this.maxLife[to] = this.maxLife[from]!;
+    this.size[to] = this.size[from]!;
+    this.r[to] = this.r[from]!;
+    this.g[to] = this.g[from]!;
+    this.b[to] = this.b[from]!;
+    this.drag[to] = this.drag[from]!;
+    this.grav[to] = this.grav[from]!;
+    this.kind[to] = this.kind[from]!;
   }
 }

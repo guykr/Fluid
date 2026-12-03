@@ -14,6 +14,16 @@ export const BORDER = 2; // border thickness in cells
 // Simulation
 export const STEP = 1 / 120;
 
+// Caps & shared gameplay timings
+export const MAX_LIVES = 6;
+export const MAX_HARD_CHARGES = 3;
+export const DAILY_LEVELS = 5;
+export const HIT_STOP_POP = 0.032;
+export const HIT_STOP_KNOCK = 0.022;
+export const HIT_STOP_BIG = 0.028;
+export const QUICK_DRY_TIME = 8; // seconds
+export const QUICK_DRY_MULT = 0.45; // multiplier on INK_CURE_TIME
+
 // Ink shot
 export const SHOT_SPEED = 1150;
 export const SHOT_RADIUS = 7; // visual radius
@@ -111,9 +121,12 @@ export function setPaletteTheme(t: Theme) {
   theme = t;
   const src = paletteFor(t);
   for (let i = 0; i < PALETTE.length; i++) {
-    PALETTE[i][0] = src[i][0];
-    PALETTE[i][1] = src[i][1];
-    PALETTE[i][2] = src[i][2];
+    const dst = PALETTE[i];
+    const s = src[i];
+    if (!dst || !s) continue;
+    dst[0] = s[0];
+    dst[1] = s[1];
+    dst[2] = s[2];
   }
 }
 
@@ -123,22 +136,63 @@ export function setPaletteTheme(t: Theme) {
  * Mirrors COMPOSITE_FS so the HTML chrome can match the board.
  */
 export function inkOnPaper(c: readonly number[]): RGB {
-  const a = Math.max(c[0], c[1], c[2]);
+  const r = c[0] ?? 0;
+  const g = c[1] ?? 0;
+  const b = c[2] ?? 0;
+  const a = Math.max(r, g, b);
   if (a <= 1e-4) return [...PAPER] as RGB;
   const amt = 1 - Math.exp(-a * INK_DENSITY);
-  return [0, 1, 2].map((k) => PAPER[k] * (1 - amt * (1 - (c[k] / a) * INK_DEPTH))) as RGB;
+  return [
+    PAPER[0] * (1 - amt * (1 - (r / a) * INK_DEPTH)),
+    PAPER[1] * (1 - amt * (1 - (g / a) * INK_DEPTH)),
+    PAPER[2] * (1 - amt * (1 - (b / a) * INK_DEPTH)),
+  ];
 }
 
 /** The colour palette entry idx shows on screen in theme t. */
 export function displayColor(idx: number, t: Theme = theme): RGB {
-  const c = paletteFor(t)[idx];
+  const pal = paletteFor(t);
+  const c = pal[idx] ?? pal[0]!;
   return t === 'light' ? inkOnPaper(c) : ([...c] as RGB);
 }
 export const INK_COLORS = [1, 2, 3, 4, 5];
 
+export type InkShape = '' | 'circle' | 'triangle' | 'square' | 'diamond' | 'cross';
+export const INK_SHAPES: readonly InkShape[] = ['', 'circle', 'triangle', 'square', 'diamond', 'cross'];
+
+export function rgbTuple(idx: number, t: Theme = theme): string {
+  const c = displayColor(idx, t);
+  return `${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)}`;
+}
+
 export function cssColor(idx: number, alpha = 1): string {
   const c = displayColor(idx);
   return `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${alpha})`;
+}
+
+/** UTC YYYY-MM-DD key so every player gets the same Daily Ink board on a given calendar day. */
+export function dailyDateKey(d: Date = new Date()): string {
+  return d.toISOString().slice(0, 10);
+}
+
+/** Deterministic non-zero uint32 seed for a Daily Ink date key (FNV-1a). */
+export function dailySeed(dateKey: string = dailyDateKey()): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < dateKey.length; i++) {
+    h ^= dateKey.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  const u = h >>> 0;
+  return u === 0 ? 1 : u;
+}
+
+export type LevelArchetype = 'open' | 'island' | 'twins' | 'pinball' | 'slingshot';
+
+const ARCHETYPE_CYCLE: readonly LevelArchetype[] = ['island', 'open', 'pinball', 'open', 'twins', 'open', 'slingshot', 'open'];
+
+export function levelArchetype(level: number): LevelArchetype {
+  if (level <= 10) return 'open';
+  return ARCHETYPE_CYCLE[(level - 11) % ARCHETYPE_CYCLE.length] ?? 'open';
 }
 
 export interface LevelSpec {
@@ -155,6 +209,7 @@ export interface LevelSpec {
   colors: number; // ink colours in play (wisps wear them; the queue deals them)
   wallBounces: number; // 0 = ink stops at the first wall or territory it meets; 1 = bouncy walls (one rebound)
   target: number; // fraction of the interior to capture
+  archetype: LevelArchetype; // board layout theme (always 'open' for levels 1-10)
 }
 
 /**
@@ -174,7 +229,7 @@ export interface LevelSpec {
 // L8, eaters L9, wells L10) all land on plain walls.
 const BOUNCY = [false, false, false, true, false, true, false, false, false, false, true, true, false, true];
 export function bouncyWalls(level: number): boolean {
-  if (level <= BOUNCY.length) return BOUNCY[level - 1];
+  if (level <= BOUNCY.length) return BOUNCY[level - 1] ?? false;
   return (level * 3) % 5 < 2;
 }
 
@@ -183,7 +238,7 @@ export function levelSpec(level: number): LevelSpec {
   // then one more every few levels. L8 (spinners + a hunter) holds at 3.
   const WISPS = [1, 2, 2, 2, 2, 3, 3, 3, 4];
   return {
-    wisps: level <= WISPS.length ? WISPS[level - 1] : Math.min(4 + Math.floor((level - 9) / 2), 9),
+    wisps: level <= WISPS.length ? (WISPS[level - 1] ?? 1) : Math.min(4 + Math.floor((level - 9) / 2), 9),
     hunters: level >= 7 ? Math.min(1 + Math.floor((level - 7) / 3), 3) : 0,
     eaters: level >= 9 ? Math.min(1 + Math.floor((level - 9) / 3), 2) : 0,
     // gentler ramp through the hunter/spinner levels
@@ -198,6 +253,7 @@ export function levelSpec(level: number): LevelSpec {
     wallBounces: bouncyWalls(level) ? 1 : 0,
     // L1's fill target is out of reach on purpose: the way to clear it is to pop the wisp.
     target: level === 1 ? 0.95 : Math.min(0.7 + (level - 1) * 0.012, 0.85),
+    archetype: levelArchetype(level),
   };
 }
 
@@ -215,10 +271,13 @@ export const INTROS: Record<number, { title: string; text: string }> = {
   10: { title: 'Gravity wells', text: 'Wells bend your shots and pull wisps in' },
 };
 
-export type PowerKind = 'freeze' | 'harden' | 'drop';
+export type PowerKind = 'freeze' | 'harden' | 'drop' | 'prism' | 'quickdry' | 'blot';
 export const POWER_COLORS: Record<PowerKind, RGB> = {
   freeze: [0.55, 0.85, 1.0],
   harden: [1.0, 0.85, 0.35],
   drop: [1.0, 0.4, 0.55],
+  prism: [0.85, 0.55, 1.0],
+  quickdry: [0.35, 0.95, 0.72],
+  blot: [1.0, 0.55, 0.25],
 };
 export const FREEZE_TIME = 6;

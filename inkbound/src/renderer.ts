@@ -5,11 +5,11 @@ import {
   CELL,
   GH,
   GW,
+  INK_DENSITY,
+  INK_DEPTH,
+  INK_SHAPES,
   PALETTE,
   PAPER,
-  INK_DEPTH,
-  INK_DENSITY,
-  currentTheme,
   SHOT_RADIUS,
   SPINNER_THICK,
   STEP,
@@ -17,6 +17,8 @@ import {
   WELL_RANGE,
   WORLD_H,
   WORLD_W,
+  currentTheme,
+  type RGB,
 } from './config';
 import { ORB_RADIUS, type Game, type WispKind } from './game';
 import { clamp } from './math';
@@ -33,33 +35,78 @@ const K_TURRET = 7;
 const K_BAR = 9;
 const K_WELL = 10;
 const K_TOKEN = 11; // pickup badge: rounded diamond
+const K_CHIP = 12; // bay ink pool chip: soft living liquid dome
 
 // launcher geometry (world units)
 const TURRET_R = 27;
 
 const FLOATS = 16;
-const PEG_GLOW = [0.5, 0.6, 1.0];
-const GOLD = [1.0, 0.82, 0.35];
+const PEG_GLOW: Readonly<RGB> = [0.5, 0.6, 1.0];
+const GOLD: Readonly<RGB> = [1.0, 0.82, 0.35];
 // Inert things share one steel family in the dark (gold belongs to pickup
 // tokens, ink hues to wisps); on paper they're graphite.
-const BUMPER = [0.72, 0.76, 0.86];
-const SPINNER_CORE = [0.45, 0.95, 1.0];
-const WELL_COLOR = [0.85, 0.35, 1.0];
-const ICE = [0.7, 0.9, 1.0];
+const BUMPER: Readonly<RGB> = [0.72, 0.76, 0.86];
+const SPINNER_CORE: Readonly<RGB> = [0.45, 0.95, 1.0];
+const WELL_COLOR: Readonly<RGB> = [0.85, 0.35, 1.0];
+const ICE: Readonly<RGB> = [0.7, 0.9, 1.0];
 // Wisps wear an ink colour; their kind shows in their shape and the colour of their motes.
-const WISP_NEUTRAL = [0.35, 0.55, 1.0];
+const WISP_NEUTRAL: Readonly<RGB> = [0.35, 0.55, 1.0];
 /** Power-orb token face: pale gold, a hue no ink colour uses. */
-const TOKEN = [1.0, 0.84, 0.45];
+const TOKEN: Readonly<RGB> = [1.0, 0.84, 0.45];
 
 /** On paper, obstacles are graphite so the only hues on the board are inks (colour = rule). */
-function graphite(c: readonly number[]): number[] {
+function graphite(c: Readonly<RGB>): RGB {
   const l = 0.3 * c[0] + 0.55 * c[1] + 0.15 * c[2];
-  return c.map((v) => l * 0.92 + v * 0.08);
+  return [l * 0.92 + c[0] * 0.08, l * 0.92 + c[1] * 0.08, l * 0.92 + c[2] * 0.08];
+}
+function paletteAt(idx: number | undefined): RGB {
+  return (idx !== undefined ? PALETTE[idx] : undefined) ?? PALETTE[0]!;
 }
 const BUMPER_L = graphite(BUMPER);
 const PEG_GLOW_L = graphite(PEG_GLOW);
 const SPINNER_L = graphite(SPINNER_CORE);
 const WELL_L = graphite(WELL_COLOR);
+
+// Hoisted per-frame color & loop constants (avoid GC churn in hot render loops)
+const PEG_BALL_D = [0.55, 0.6, 0.85] as const;
+const PEG_BALL_L = [0.5, 0.5, 0.52] as const;
+const DRIFT_BALL_D = [0.62, 0.66, 0.74] as const;
+const DRIFT_BALL_L = [0.62, 0.62, 0.64] as const;
+const ORBIT_DOT_D = [0.7, 0.74, 0.85] as const;
+const ORBIT_DOT_L = [0.7, 0.7, 0.72] as const;
+const DUST_D = [0.5, 0.56, 0.75] as const;
+const DUST_L = [0.5, 0.48, 0.46] as const;
+const SIDES_BOTH = [-1, 1] as const;
+const SIDES_ONE = [1] as const;
+
+// Precomputed capsule segments (mx, my, dx, dy, halfLen) for unit triangle & quickdry bolt
+interface Seg {
+  readonly mx: number;
+  readonly my: number;
+  readonly dx: number;
+  readonly dy: number;
+  readonly halfLen: number;
+}
+function makeSeg(ax: number, ay: number, bx: number, by: number): Seg {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const len = Math.hypot(vx, vy) || 1;
+  return { mx: (ax + bx) * 0.5, my: (ay + by) * 0.5, dx: vx / len, dy: vy / len, halfLen: len * 0.5 };
+}
+const TRI_SEGS: readonly Seg[] = [makeSeg(0, -0.92, -0.86, 0.62), makeSeg(-0.86, 0.62, 0.86, 0.62), makeSeg(0.86, 0.62, 0, -0.92)];
+const QUICKDRY_SEGS: readonly Seg[] = [
+  makeSeg(0.14, -0.34, -0.18, 0.02),
+  makeSeg(-0.18, 0.02, 0.16, 0.02),
+  makeSeg(0.16, 0.02, -0.14, 0.36),
+];
+const BLOT_DOTS: readonly (readonly [number, number, number])[] = [
+  [0, 0, 0.17],
+  [-0.22, -0.17, 0.095],
+  [0.24, -0.11, 0.08],
+  [0.17, 0.21, 0.105],
+  [-0.2, 0.18, 0.075],
+];
+
 const WISP_STYLE: Record<WispKind, number> = { normal: 0, hunter: 1, eater: 2 };
 const MAX_SPRITES = 6000;
 const HUD_TOP = 72; // css px reserved for the HUD bar
@@ -74,6 +121,7 @@ interface Target {
 type Uniforms = Record<string, WebGLUniformLocation | null>;
 
 interface Prog {
+  name: string;
   p: WebGLProgram;
   u: Uniforms;
 }
@@ -110,34 +158,40 @@ export class Renderer {
   /** Multiplier on device pixel ratio; lowered automatically on slow GPUs. */
   quality = 1;
 
-  private bg: Prog;
-  private terrain: Prog;
-  private sprite: Prog;
-  private bright: Prog;
-  private blur: Prog;
-  private composite: Prog;
+  private bg!: Prog;
+  private terrain!: Prog;
+  private sprite!: Prog;
+  private bright!: Prog;
+  private blur!: Prog;
+  private composite!: Prog;
 
-  private triVao: WebGLVertexArrayObject;
-  private quadVao: WebGLVertexArrayObject;
-  private spriteVao: WebGLVertexArrayObject;
-  private instBuf: WebGLBuffer;
+  private triVao!: WebGLVertexArrayObject;
+  private quadVao!: WebGLVertexArrayObject;
+  private spriteVao!: WebGLVertexArrayObject;
+  private instBuf!: WebGLBuffer;
   private inst = new Float32Array(MAX_SPRITES * FLOATS);
   private count = 0;
 
-  private fieldTex: WebGLTexture;
-  private colorTex: WebGLTexture;
+  private fieldTex!: WebGLTexture;
+  private colorTex!: WebGLTexture;
   private fieldData = new Uint8Array(GW * GH * 4);
   private colorData = new Uint8Array(GW * GH * 4);
+  private forceUpload = true;
+  private lost = false;
 
   private scene!: Target;
   private half!: [Target, Target];
   private quarter!: [Target, Target];
-  private hdr: boolean;
+  private hdr = false;
+  private warnedUniforms = new Set<string>();
 
-  private tint = [1, 1, 1];
-  private shakeScale = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.25 : 1;
+  private tint: RGB = [1, 1, 1];
+  private prismCol: RGB = [1, 1, 1];
+  private reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  private shakeScale = this.reducedMotion ? 0.25 : 1;
   private aimPts: number[] = [];
   private aimMarks: number[] = [];
+  private aimOpen: number[] = [];
   /** Aim angle the guide is drawn at: eases after the real one, like a brush catching up. */
   private aimShown = NaN;
   /**
@@ -156,6 +210,7 @@ export class Renderer {
   private aimOrbs = new Set<object>();
   private rippleData = new Float32Array(32);
   private wispData = new Float32Array(30);
+  private wellData = new Float32Array(12);
   private charge = 0; // launcher channel fill, 0..1
   /** 0 = the drop at rest (tip along the wall normal), 1 = aiming (tip along the aim). */
   private aimPose = 0;
@@ -196,14 +251,37 @@ export class Renderer {
     });
     if (!gl) throw new Error('WebGL2 is not available');
     this.gl = gl;
-    this.hdr = !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float');
 
-    this.bg = this.program(FULLSCREEN_VS, BACKGROUND_FS);
-    this.terrain = this.program(TERRAIN_VS, TERRAIN_FS);
-    this.sprite = this.program(SPRITE_VS, SPRITE_FS);
-    this.bright = this.program(FULLSCREEN_VS, BRIGHT_FS);
-    this.blur = this.program(FULLSCREEN_VS, BLUR_FS);
-    this.composite = this.program(FULLSCREEN_VS, COMPOSITE_FS);
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this.lost = true;
+    });
+    canvas.addEventListener('webglcontextrestored', () => {
+      this.initResources();
+      this.lost = false;
+    });
+
+    this.initResources();
+  }
+
+  setReducedMotion(on: boolean) {
+    this.reducedMotion = on;
+    this.shakeScale = on ? 0.25 : 1;
+  }
+
+  // ------------------------------------------------------------ setup helpers
+
+  private initResources() {
+    const gl = this.gl;
+    this.hdr = !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float');
+    this.warnedUniforms.clear();
+
+    this.bg = this.program('bg', FULLSCREEN_VS, BACKGROUND_FS);
+    this.terrain = this.program('terrain', TERRAIN_VS, TERRAIN_FS);
+    this.sprite = this.program('sprite', SPRITE_VS, SPRITE_FS);
+    this.bright = this.program('bright', FULLSCREEN_VS, BRIGHT_FS);
+    this.blur = this.program('blur', FULLSCREEN_VS, BLUR_FS);
+    this.composite = this.program('composite', FULLSCREEN_VS, COMPOSITE_FS);
 
     // fullscreen triangle
     this.triVao = gl.createVertexArray()!;
@@ -243,13 +321,16 @@ export class Renderer {
 
     this.fieldTex = this.dataTexture();
     this.colorTex = this.dataTexture();
+    // Clear stale FBO handles before resize allocates fresh targets (important after context restore).
+    this.scene = undefined!;
+    this.half = undefined!;
+    this.quarter = undefined!;
+    this.forceUpload = true;
 
     this.resize();
   }
 
-  // ------------------------------------------------------------ setup helpers
-
-  private program(vs: string, fs: string): Prog {
+  private program(name: string, vs: string, fs: string): Prog {
     const gl = this.gl;
     const compile = (type: number, src: string) => {
       const s = gl.createShader(type)!;
@@ -269,10 +350,25 @@ export class Renderer {
     const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) as number;
     for (let i = 0; i < n; i++) {
       const info = gl.getActiveUniform(p, i)!;
-      const name = info.name.replace(/\[0\]$/, '');
-      u[name] = gl.getUniformLocation(p, info.name);
+      const key = info.name.replace(/\[0\]$/, '');
+      u[key] = gl.getUniformLocation(p, info.name);
     }
-    return { p, u };
+    return { name, p, u };
+  }
+
+  private loc(prog: Prog, name: string): WebGLUniformLocation | null {
+    const l = prog.u[name];
+    if (l === undefined) {
+      if (import.meta.env.DEV) {
+        const key = `${prog.name}:${name}`;
+        if (!this.warnedUniforms.has(key)) {
+          this.warnedUniforms.add(key);
+          console.warn(`[renderer] uniform "${name}" not active in "${prog.name}"`);
+        }
+      }
+      return null;
+    }
+    return l;
   }
 
   private dataTexture() {
@@ -346,6 +442,8 @@ export class Renderer {
       dpr,
     };
 
+    if (this.lost || this.gl.isContextLost()) return;
+
     this.scene = this.target(w, h, this.scene);
     const hw = Math.max(1, w >> 1);
     const hh = Math.max(1, h >> 1);
@@ -364,6 +462,36 @@ export class Renderer {
   worldToScreen(x: number, y: number): [number, number] {
     const v = this.view;
     return [v.offX + x * v.scale, v.offY + y * v.scale];
+  }
+
+  /**
+   * Render one clean frame (with the aim guide hidden) and synchronously copy
+   * the arena rectangle to an offscreen 2D canvas to export a PNG Blob.
+   */
+  capturePainting(game: Game): Promise<Blob | null> {
+    if (this.lost || this.gl.isContextLost()) return Promise.resolve(null);
+    const prevGuide = this.aimGuide;
+    const prevFade = this.aimFade;
+    this.aimGuide = false;
+    this.aimFade = 0;
+    try {
+      this.render(game, 0);
+    } finally {
+      this.aimGuide = prevGuide;
+      this.aimFade = prevFade;
+    }
+    const v = this.view;
+    const sx = Math.max(0, Math.round(v.offX * v.dpr));
+    const sy = Math.max(0, Math.round(v.offY * v.dpr));
+    const sw = Math.min(this.canvas.width - sx, Math.max(1, Math.round(WORLD_W * v.scale * v.dpr)));
+    const sh = Math.min(this.canvas.height - sy, Math.max(1, Math.round(ARENA_H * v.scale * v.dpr)));
+    const out = document.createElement('canvas');
+    out.width = sw;
+    out.height = sh;
+    const ctx = out.getContext('2d');
+    if (!ctx) return Promise.resolve(null);
+    ctx.drawImage(this.canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+    return new Promise<Blob | null>((resolve) => out.toBlob((blob) => resolve(blob), 'image/png'));
   }
 
   // ------------------------------------------------------------ sprite batch
@@ -409,24 +537,68 @@ export class Renderer {
 
   private paper = false;
   /** Soft additive glow. On paper a glow would read as a dark fog, so it is dropped. */
-  private glow(x: number, y: number, size: number, c: readonly number[], a: number) {
+  private glow(x: number, y: number, size: number, c: Readonly<RGB>, a: number) {
     if (this.paper) return;
     this.push(x, y, size, K_GLOW, c[0], c[1], c[2], a, 1, 0, 0, 1);
+  }
+
+  /** Smooth iridescent rainbow colour for Prism ink rings. */
+  private prismRgb(t: number, phase = 0): RGB {
+    const out = this.prismCol;
+    const a = t * 5.5 + phase;
+    out[0] = 0.55 + 0.45 * Math.sin(a);
+    out[1] = 0.55 + 0.45 * Math.sin(a + 2.094395);
+    out[2] = 0.55 + 0.45 * Math.sin(a + 4.18879);
+    return out;
+  }
+
+  /** Crisp geometric badge matching INK_SHAPES[colorIdx] for colorblind accessibility. */
+  private drawColorBadge(x: number, y: number, r: number, colorIdx: number, alpha = 1, onSurface = true) {
+    const shape = INK_SHAPES[colorIdx];
+    if (!shape) return;
+    if (!onSurface) {
+      if (this.paper) {
+        const c = paletteAt(colorIdx);
+        this.push(x, y, r * 1.5, K_DOT, c[0], c[1], c[2], 0.92 * alpha, 1, 0, 0, 0);
+      } else {
+        this.push(x, y, r * 1.5, K_DOT, 0.06, 0.07, 0.13, 0.85 * alpha, 1, 0, 0, 0);
+      }
+    } else if (!this.paper) {
+      this.push(x, y, r * 1.35, K_DOT, 0.06, 0.06, 0.12, 0.55 * alpha, 1, 0, 0, 0);
+    }
+    const gv = this.paper ? 0 : 1.25;
+    if (shape === 'circle') {
+      this.push(x, y, r * 0.95, K_RING, gv, gv, gv, alpha, 1, 0, 0, 0, 0.34);
+    } else if (shape === 'triangle') {
+      const th = r * 0.21;
+      for (const s of TRI_SEGS) {
+        this.push(x + s.mx * r, y + s.my * r, th, K_DROP, gv, gv, gv, alpha, s.dx, s.dy, (s.halfLen * r) / th, 0);
+      }
+    } else if (shape === 'square') {
+      this.push(x, y, r * 1.12, K_TOKEN, gv, gv, gv, alpha, Math.SQRT1_2, Math.SQRT1_2, 0, 0, 1);
+    } else if (shape === 'diamond') {
+      this.push(x, y, r * 1.22, K_TOKEN, gv, gv, gv, alpha, 1, 0, 0, 0, 1);
+    } else if (shape === 'cross') {
+      const th = r * 0.24;
+      this.push(x, y, th, K_DROP, gv, gv, gv, alpha, 1, 0, 2.6, 0);
+      this.push(x, y, th, K_DROP, gv, gv, gv, alpha, 0, 1, 2.6, 0);
+    }
   }
 
   private drawSprites(sx: number, sy: number, ox: number, oy: number, t: number) {
     if (this.count === 0) return;
     const gl = this.gl;
     gl.useProgram(this.sprite.p);
-    gl.uniform2f(this.sprite.u.uScale, sx, sy);
-    gl.uniform2f(this.sprite.u.uOffset, ox, oy);
-    gl.uniform1f(this.sprite.u.uTime, t);
-    gl.uniform1f(this.sprite.u.uLight, currentTheme() === 'light' ? 1 : 0);
+    gl.uniform2f(this.loc(this.sprite, 'uScale'), sx, sy);
+    gl.uniform2f(this.loc(this.sprite, 'uOffset'), ox, oy);
+    gl.uniform1f(this.loc(this.sprite, 'uTime'), t);
+    gl.uniform1f(this.loc(this.sprite, 'uLight'), currentTheme() === 'light' ? 1 : 0);
+    gl.uniform1f(this.loc(this.sprite, 'uReducedMotion'), this.reducedMotion ? 1 : 0);
     const inset = BORDER * CELL;
-    gl.uniform4f(this.sprite.u.uInner, inset, inset, WORLD_W - inset, ARENA_H - inset);
-    gl.uniform4fv(this.sprite.u.uDrop, this.dropU);
-    gl.uniform4fv(this.sprite.u.uDropPrev, this.dropPrev);
-    gl.uniform4fv(this.sprite.u.uDropNext, this.dropNext);
+    gl.uniform4f(this.loc(this.sprite, 'uInner'), inset, inset, WORLD_W - inset, ARENA_H - inset);
+    gl.uniform4fv(this.loc(this.sprite, 'uDrop'), this.dropU);
+    gl.uniform4fv(this.loc(this.sprite, 'uDropPrev'), this.dropPrev);
+    gl.uniform4fv(this.loc(this.sprite, 'uDropNext'), this.dropNext);
     gl.bindVertexArray(this.spriteVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instBuf);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.inst, 0, this.count * FLOATS);
@@ -446,7 +618,7 @@ export class Renderer {
       const k = clamp(age / 0.12, 0, 1);
       const grow = 1 - (1 - k) * (1 - k);
       const a = (paper ? 0.26 : 0.16) * (1 - 0.45 * clamp(age / 30, 0, 1));
-      const c = PALETTE[s.color];
+      const c = paletteAt(s.color);
       const r = s.r * grow;
       this.push(s.x, s.y, r, K_DOT, c[0], c[1], c[2], a, 1, 0, 0, 0);
       this.push(s.x, s.y, r, K_RING, c[0], c[1], c[2], a * 0.8, 1, 0, 0, 0, 0.25);
@@ -491,7 +663,7 @@ export class Renderer {
     if (Math.abs(kick) > 0.02) {
       this.leanV -= 2.7 * kick;
       this.squashV -= 2.2 * Math.abs(kick);
-      const last = this.puffs.length ? this.puffs[this.puffs.length - 1].t0 : -1;
+      const last = this.puffs[this.puffs.length - 1]?.t0 ?? -1;
       if (Math.abs(kick) > 0.18 && t - last > 0.15) {
         const s = -Math.sign(dv); // dust flies against the change: behind on a start, ahead on a stop
         this.puffs.push({ x: lx, y: ly, t0: t, dx: s * tx, dy: s * ty, kind: 0 });
@@ -512,8 +684,8 @@ export class Renderer {
   }
 
   /** Dust puffs from slides and the ring of a shot's thump, drawn at the wall. */
-  private drawPuffs(L: Game['launcher'], cur: readonly number[], t: number) {
-    const dust = this.paper ? [0.5, 0.48, 0.46] : [0.5, 0.56, 0.75];
+  private drawPuffs(L: Game['launcher'], cur: Readonly<RGB>, t: number) {
+    const dust = this.paper ? DUST_L : DUST_D;
     const nx = L.nx;
     const ny = L.ny;
     let keep = 0;
@@ -529,7 +701,7 @@ export class Renderer {
       if (p.kind === 1) {
         this.push(bx + nx * 4, by + ny * 4, 14 + 26 * out, K_RING, cur[0] * 1.3, cur[1] * 1.3, cur[2] * 1.3, 0.6 * fade, 1, 0, 0, 1, 0.12);
       }
-      const sides = p.kind === 1 ? [-1, 1] : [1];
+      const sides = p.kind === 1 ? SIDES_BOTH : SIDES_ONE;
       for (const sd of sides) {
         for (let i = 0; i < 3; i++) {
           const along = (TURRET_R * 0.7 + 26 * out * (0.6 + i * 0.35)) * sd;
@@ -563,25 +735,25 @@ export class Renderer {
     }
     const real = L.angle;
     L.angle = this.aimShown;
-    game.predict(this.aimPts, this.aimMarks);
+    game.predict(this.aimPts, this.aimMarks, this.aimOpen);
     L.angle = real;
   }
 
   /** The path as a trickle of ink: uneven beads that flow forward and meander a little. */
-  private drawAimTrail(pts: number[], cur: readonly number[], t: number) {
+  private drawAimTrail(pts: number[], open: number[], cur: Readonly<RGB>, t: number) {
     const SP = 16; // Game.predict's sample spacing
     const flow = (t * 46) % SP;
     const r = cur[0] * 1.5;
     const g = cur[1] * 1.5;
     const b = cur[2] * 1.5;
     for (let i = 0; i + 5 < pts.length; i += 3) {
-      const ax = pts[i];
-      const ay = pts[i + 1];
-      const sx = pts[i + 3] - ax;
-      const sy = pts[i + 4] - ay;
+      const ax = pts[i]!;
+      const ay = pts[i + 1]!;
+      const sx = pts[i + 3]! - ax;
+      const sy = pts[i + 4]! - ay;
       const len = Math.hypot(sx, sy) || 1;
       const k = flow / SP;
-      const d = pts[i + 2] + flow;
+      const d = pts[i + 2]! + flow;
       // a gentle sideways meander that grows with distance from the muzzle
       const amp = Math.min(2.6, d / 260);
       const w = Math.sin(d * 0.021 - t * 2.1) * 0.6 + Math.sin(d * 0.053 + t * 1.3 + 1.7) * 0.4;
@@ -592,18 +764,31 @@ export class Renderer {
       const fade = clamp(1.15 - d / 2400, 0.3, 1);
       const swell = clamp(d / 40, 0.15, 1); // beads swell out of the muzzle
       const size = (2.3 + bead * 2.5) * swell * (0.75 + 0.25 * fade);
-      this.push(x, y, size, K_DOT, r, g, b, (0.7 + 0.3 * bead) * fade, 1, 0, 0, 1);
-      if (bead > 0.92) this.glow(x, y, 11, cur, 0.28 * fade);
+      const idx = i / 3;
+      const inOpen = idx < open.length ? open[idx] !== 0 : true;
+      if (!inOpen) {
+        // Tunneling through solid territory: draw high-contrast beads so the path stays unmistakable.
+        if (this.paper) {
+          this.push(x, y, size * 1.32, K_DOT, 0.85, 0.85, 0.9, 0.85 * fade, 1, 0, 0, 0);
+          this.push(x, y, size * 0.85, K_DOT, 0, 0, 0, 0.95 * fade, 1, 0, 0, 0);
+        } else {
+          this.push(x, y, size * 1.18, K_DOT, 0.16, 0.16, 0.22, 0.65 * fade, 1, 0, 0, 0);
+          this.push(x, y, size * 0.88, K_DOT, 1.35, 1.35, 1.4, 0.92 * fade, 1, 0, 0, 1);
+        }
+      } else {
+        this.push(x, y, size, K_DOT, r, g, b, (0.7 + 0.3 * bead) * fade, 1, 0, 0, 1);
+        if (bead > 0.92) this.glow(x, y, 11, cur, 0.28 * fade);
+      }
     }
   }
 
   /** Bounce and peg hits ripple like drops on water; the landing point is a living blot. */
-  private drawAimMarks(m: number[], cur: readonly number[], t: number) {
+  private drawAimMarks(m: number[], cur: Readonly<RGB>, t: number) {
     let n = 0;
-    for (let i = 0; i < m.length; i += 3) {
-      const x = m[i];
-      const y = m[i + 1];
-      const kind = m[i + 2];
+    for (let i = 0; i + 2 < m.length; i += 3) {
+      const x = m[i]!;
+      const y = m[i + 1]!;
+      const kind = m[i + 2]!;
       if (kind === 2) {
         this.drawBlot(x, y, cur, t);
         continue;
@@ -621,7 +806,7 @@ export class Renderer {
   }
 
   /** Where the ink will land: a core blot with satellite droplets that creep and breathe. */
-  private drawBlot(x: number, y: number, cur: readonly number[], t: number) {
+  private drawBlot(x: number, y: number, cur: Readonly<RGB>, t: number) {
     // a big jump (the aim swung onto another wall) re-forms the splat
     if (Math.hypot(x - this.blotX, y - this.blotY) > 40 && t - this.blotBorn > 0.2) this.blotBorn = t;
     this.blotX = x;
@@ -646,27 +831,30 @@ export class Renderer {
   /**
    * A wisp's face, front-on: two eyes side by side whose pupils look where
    * it's heading (a hunter's heading is its chase, so it glares at the ink).
-   * Hunters get angry brows. Whites are paper on paper (ink density 0) and
-   * white in the dark; pupils are the darkest ink either way.
+   * Hunters get angry brows. Pop-locked wisps widen their eyes with tiny startled
+   * trembling pupils.
    */
-  private eyes(w: Game['wisps'][number], x: number, y: number, r: number, t: number) {
+  private eyes(w: Game['wisps'][number], x: number, y: number, r: number, t: number, panicked = false) {
     const sp = Math.hypot(w.vx, w.vy) || 1;
     const hx = w.vx / sp;
     const hy = w.vy / sp;
-    const blink = Math.sin(t * 0.9 + w.seed * 7) > 0.985 ? 0.25 : 1;
-    const er = r * 0.5;
+    const blink = panicked ? 1 : Math.sin(t * 0.9 + w.seed * 7) > 0.985 ? 0.25 : 1;
+    const er = r * (panicked ? 0.58 : 0.5);
     // Paper: white eyes with dark pupils. Dark: dark eyes cut into the lit
     // body, with a small bright glint as the "pupil" (white eyes on a glowing
     // body bloomed away to nothing).
-    const pr = er * (this.paper ? 0.58 : 0.42);
+    const pr = er * (panicked ? (this.paper ? 0.34 : 0.28) : this.paper ? 0.58 : 0.42);
     const white = this.paper ? 0 : 0.02;
     const pupil = this.paper ? 1 : 1.1;
     const brow = this.paper ? 1 : 0.02;
-    for (const side of [-1, 1]) {
+    const jitterScale = panicked && !this.reducedMotion ? r * 0.09 : 0;
+    const jx = jitterScale ? Math.sin(t * 43 + w.seed * 13) * jitterScale : 0;
+    const jy = jitterScale ? Math.cos(t * 37 + w.seed * 19) * jitterScale : 0;
+    for (const side of SIDES_BOTH) {
       const ex = x + side * r * 0.47 + hx * r * 0.08;
       const ey = y - r * 0.12 + hy * r * 0.08;
       this.push(ex, ey, er, K_DOT, white, white, white, 1, 1, 0, 0, 0);
-      this.push(ex + hx * er * 0.42, ey + hy * er * 0.42, pr * blink, K_DOT, pupil, pupil, pupil, 1, 1, 0, 0, 0);
+      this.push(ex + hx * er * 0.36 + jx, ey + hy * er * 0.36 + jy, pr * blink, K_DOT, pupil, pupil, pupil, 1, 1, 0, 0, 0);
       if (w.kind === 'hunter') {
         // brow: a short stroke above each eye, slanting down toward the middle
         const ang = side * -0.5;
@@ -684,11 +872,16 @@ export class Renderer {
   // ------------------------------------------------------------ frame
 
   render(game: Game, alpha: number) {
+    if (this.lost || this.gl.isContextLost()) return;
     const gl = this.gl;
     const t = game.t + (game.paused ? 0 : alpha * STEP);
     const v = this.view;
     const W = this.canvas.width;
     const H = this.canvas.height;
+    const theme = currentTheme();
+    const light = theme === 'light';
+    const lightF = light ? 1 : 0;
+    const reducedF = this.reducedMotion ? 1 : 0;
 
     // world -> clip transform, with screen shake
     const tr = game.trauma * game.trauma * this.shakeScale;
@@ -699,32 +892,48 @@ export class Renderer {
     const ox = (2 * (v.offX + shX * v.scale) * v.dpr) / W - 1;
     const oy = 1 - (2 * (v.offY + shY * v.scale) * v.dpr) / H;
 
-    // ripples & wisps for shaders
+    // ripples, wisps & gravity wells for shaders
     const rd = this.rippleData;
-    rd.fill(0);
     const r0 = Math.max(0, game.ripples.length - 8);
+    let rippleCount = 0;
     for (let i = r0, o = 0; i < game.ripples.length; i++, o += 4) {
-      const r = game.ripples[i];
+      const r = game.ripples[i]!;
       rd[o] = r.x;
       rd[o + 1] = r.y;
       rd[o + 2] = r.t0;
       rd[o + 3] = r.amp;
+      rippleCount++;
     }
     const wd = this.wispData;
-    wd.fill(0);
-    for (let i = 0, o = 0; i < Math.min(10, game.wisps.length); i++, o += 3) {
-      const w = game.wisps[i];
+    const wispCount = Math.min(10, game.wisps.length);
+    for (let i = 0, o = 0; i < wispCount; i++, o += 3) {
+      const w = game.wisps[i]!;
       wd[o] = w.px + (w.x - w.px) * alpha;
       wd[o + 1] = w.py + (w.y - w.py) * alpha;
       wd[o + 2] = clamp((t - w.born) / 0.4, 0, 1) * (0.6 + w.hot);
     }
+    const gwd = this.wellData;
+    let wellCount = 0;
+    for (const w of game.wells) {
+      if (w.popped || wellCount >= 4) continue;
+      const b = clamp((t - w.born) / 0.6, 0, 1);
+      if (b <= 0) continue;
+      const o = wellCount * 3;
+      gwd[o] = w.x;
+      gwd[o + 1] = w.y;
+      gwd[o + 2] = b;
+      wellCount++;
+    }
 
-    // upload territory
-    game.grid.pack(t, this.fieldData, this.colorData);
-    gl.bindTexture(gl.TEXTURE_2D, this.fieldTex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, GW, GH, gl.RGBA, gl.UNSIGNED_BYTE, this.fieldData);
-    gl.bindTexture(gl.TEXTURE_2D, this.colorTex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, GW, GH, gl.RGBA, gl.UNSIGNED_BYTE, this.colorData);
+    // upload territory only when dirty/animating/theme-changed
+    if (this.forceUpload || game.grid.needsPack(t, theme)) {
+      game.grid.pack(t, this.fieldData, this.colorData, theme, game.cureTime());
+      gl.bindTexture(gl.TEXTURE_2D, this.fieldTex);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, GW, GH, gl.RGBA, gl.UNSIGNED_BYTE, this.fieldData);
+      gl.bindTexture(gl.TEXTURE_2D, this.colorTex);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, GW, GH, gl.RGBA, gl.UNSIGNED_BYTE, this.colorData);
+      this.forceUpload = false;
+    }
 
     // ---- scene pass
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.scene.fb);
@@ -733,15 +942,20 @@ export class Renderer {
 
     // background
     gl.useProgram(this.bg.p);
-    gl.uniform2f(this.bg.u.uScale, sx, sy);
-    gl.uniform2f(this.bg.u.uOffset, ox, oy);
-    gl.uniform1f(this.bg.u.uTime, t);
-    gl.uniform2f(this.bg.u.uArena, WORLD_W, ARENA_H);
-    gl.uniform1f(this.bg.u.uBayH, BAY_H);
-    gl.uniform1f(this.bg.u.uPx, 1 / (v.scale * v.dpr));
-    gl.uniform4fv(this.bg.u.uRipples, this.rippleData);
-    gl.uniform3fv(this.bg.u.uWisps, this.wispData);
-    gl.uniform1f(this.bg.u.uLight, currentTheme() === 'light' ? 1 : 0);
+    gl.uniform2f(this.loc(this.bg, 'uScale'), sx, sy);
+    gl.uniform2f(this.loc(this.bg, 'uOffset'), ox, oy);
+    gl.uniform1f(this.loc(this.bg, 'uTime'), t);
+    gl.uniform2f(this.loc(this.bg, 'uArena'), WORLD_W, ARENA_H);
+    gl.uniform1f(this.loc(this.bg, 'uBayH'), BAY_H);
+    gl.uniform1f(this.loc(this.bg, 'uPx'), 1 / (v.scale * v.dpr));
+    gl.uniform4fv(this.loc(this.bg, 'uRipples'), this.rippleData);
+    gl.uniform1i(this.loc(this.bg, 'uRippleCount'), rippleCount);
+    gl.uniform3fv(this.loc(this.bg, 'uWisps'), this.wispData);
+    gl.uniform1i(this.loc(this.bg, 'uWispCount'), wispCount);
+    gl.uniform3fv(this.loc(this.bg, 'uWells'), this.wellData);
+    gl.uniform1i(this.loc(this.bg, 'uWellCount'), wellCount);
+    gl.uniform1f(this.loc(this.bg, 'uLight'), lightF);
+    gl.uniform1f(this.loc(this.bg, 'uReducedMotion'), reducedF);
     gl.bindVertexArray(this.triVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -756,24 +970,26 @@ export class Renderer {
 
     // territory
     gl.useProgram(this.terrain.p);
-    gl.uniform2f(this.terrain.u.uScale, sx, sy);
-    gl.uniform2f(this.terrain.u.uOffset, ox, oy);
-    gl.uniform2f(this.terrain.u.uArena, WORLD_W, ARENA_H);
-    gl.uniform2f(this.terrain.u.uGrid, GW, GH);
-    gl.uniform1f(this.terrain.u.uCell, CELL);
-    gl.uniform1f(this.terrain.u.uTime, t);
-    gl.uniform3f(this.terrain.u.uWipe, WORLD_W / 2, ARENA_H / 2, game.wipeRadius);
-    gl.uniform1f(this.terrain.u.uHard, game.shot && game.shot.hard ? 1 : 0);
-    gl.uniform1f(this.terrain.u.uLight, currentTheme() === 'light' ? 1 : 0);
-    gl.uniform1f(this.terrain.u.uBouncy, game.spec.wallBounces > 0 ? 1 : 0);
-    gl.uniform3f(this.terrain.u.uWallHit, game.wallHit.x, game.wallHit.y, Math.min(10, t - game.wallHit.t));
-    gl.uniform4fv(this.terrain.u.uRipples, this.rippleData);
+    gl.uniform2f(this.loc(this.terrain, 'uScale'), sx, sy);
+    gl.uniform2f(this.loc(this.terrain, 'uOffset'), ox, oy);
+    gl.uniform2f(this.loc(this.terrain, 'uArena'), WORLD_W, ARENA_H);
+    gl.uniform2f(this.loc(this.terrain, 'uGrid'), GW, GH);
+    gl.uniform1f(this.loc(this.terrain, 'uCell'), CELL);
+    gl.uniform1f(this.loc(this.terrain, 'uTime'), t);
+    gl.uniform3f(this.loc(this.terrain, 'uWipe'), WORLD_W / 2, ARENA_H / 2, game.wipeRadius);
+    gl.uniform1f(this.loc(this.terrain, 'uHard'), game.shot && game.shot.hard ? 1 : 0);
+    gl.uniform1f(this.loc(this.terrain, 'uLight'), lightF);
+    gl.uniform1f(this.loc(this.terrain, 'uReducedMotion'), reducedF);
+    gl.uniform1f(this.loc(this.terrain, 'uBouncy'), game.spec.wallBounces > 0 ? 1 : 0);
+    gl.uniform3f(this.loc(this.terrain, 'uWallHit'), game.wallHit.x, game.wallHit.y, Math.min(10, t - game.wallHit.t));
+    gl.uniform4fv(this.loc(this.terrain, 'uRipples'), this.rippleData);
+    gl.uniform1i(this.loc(this.terrain, 'uRippleCount'), rippleCount);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.fieldTex);
-    gl.uniform1i(this.terrain.u.uField, 0);
+    gl.uniform1i(this.loc(this.terrain, 'uField'), 0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.colorTex);
-    gl.uniform1i(this.terrain.u.uColor, 1);
+    gl.uniform1i(this.loc(this.terrain, 'uColor'), 1);
     gl.bindVertexArray(this.quadVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.activeTexture(gl.TEXTURE0);
@@ -784,17 +1000,19 @@ export class Renderer {
     this.drawSprites(sx, sy, ox, oy, t);
     gl.disable(gl.BLEND);
 
-    // ---- bloom
+    // ---- bloom (skipped completely in Light / paper theme)
     gl.bindVertexArray(this.triVao);
     const [hA, hB] = this.half;
     const [qA, qB] = this.quarter;
-    this.pass(this.bright, hA, this.scene.tex, (u) => this.gl.uniform2f(u.uTexel, 0.5 / W, 0.5 / H));
-    this.pass(this.blur, hB, hA.tex, (u) => this.gl.uniform2f(u.uDir, 1 / hA.w, 0));
-    this.pass(this.blur, hA, hB.tex, (u) => this.gl.uniform2f(u.uDir, 0, 1 / hA.h));
-    this.pass(this.blur, qA, hA.tex, (u) => this.gl.uniform2f(u.uDir, 1.5 / hA.w, 0));
-    this.pass(this.blur, qB, qA.tex, (u) => this.gl.uniform2f(u.uDir, 0, 1.5 / qA.h));
-    this.pass(this.blur, qA, qB.tex, (u) => this.gl.uniform2f(u.uDir, 2.5 / qA.w, 0));
-    this.pass(this.blur, qB, qA.tex, (u) => this.gl.uniform2f(u.uDir, 0, 2.5 / qA.h));
+    if (!light) {
+      this.pass(this.bright, hA, this.scene.tex, (p) => this.gl.uniform2f(this.loc(p, 'uTexel'), 0.5 / W, 0.5 / H));
+      this.pass(this.blur, hB, hA.tex, (p) => this.gl.uniform2f(this.loc(p, 'uDir'), 1 / hA.w, 0));
+      this.pass(this.blur, hA, hB.tex, (p) => this.gl.uniform2f(this.loc(p, 'uDir'), 0, 1 / hA.h));
+      this.pass(this.blur, qA, hA.tex, (p) => this.gl.uniform2f(this.loc(p, 'uDir'), 1.5 / hA.w, 0));
+      this.pass(this.blur, qB, qA.tex, (p) => this.gl.uniform2f(this.loc(p, 'uDir'), 0, 1.5 / qA.h));
+      this.pass(this.blur, qA, qB.tex, (p) => this.gl.uniform2f(this.loc(p, 'uDir'), 2.5 / qA.w, 0));
+      this.pass(this.blur, qB, qA.tex, (p) => this.gl.uniform2f(this.loc(p, 'uDir'), 0, 2.5 / qA.h));
+    }
 
     // ---- composite
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -802,36 +1020,38 @@ export class Renderer {
     gl.useProgram(this.composite.p);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.scene.tex);
-    gl.uniform1i(this.composite.u.uScene, 0);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, hA.tex);
-    gl.uniform1i(this.composite.u.uBloom, 1);
-    gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D, qB.tex);
-    gl.uniform1i(this.composite.u.uBloom2, 2);
-    gl.uniform1f(this.composite.u.uTime, t);
+    gl.uniform1i(this.loc(this.composite, 'uScene'), 0);
+    if (!light) {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, hA.tex);
+      gl.uniform1i(this.loc(this.composite, 'uBloom'), 1);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, qB.tex);
+      gl.uniform1i(this.loc(this.composite, 'uBloom2'), 2);
+    }
+    gl.uniform1f(this.loc(this.composite, 'uTime'), t);
     const flash = game.phase === 'clearing' ? Math.max(0, 0.18 - game.phaseTime * 0.25) : 0;
-    gl.uniform1f(this.composite.u.uFlash, flash);
-    gl.uniform1f(this.composite.u.uFreeze, clamp((game.freezeUntil - t) / 0.6, 0, 1) * 0.85);
-    gl.uniform1f(this.composite.u.uLight, currentTheme() === 'light' ? 1 : 0);
-    gl.uniform3f(this.composite.u.uPaper, PAPER[0], PAPER[1], PAPER[2]);
-    gl.uniform1f(this.composite.u.uInkDepth, INK_DEPTH);
-    gl.uniform1f(this.composite.u.uInkDensity, INK_DENSITY);
+    gl.uniform1f(this.loc(this.composite, 'uFlash'), flash);
+    gl.uniform1f(this.loc(this.composite, 'uFreeze'), clamp((game.freezeUntil - t) / 0.6, 0, 1) * 0.85);
+    gl.uniform1f(this.loc(this.composite, 'uLight'), lightF);
+    gl.uniform3f(this.loc(this.composite, 'uPaper'), PAPER[0], PAPER[1], PAPER[2]);
+    gl.uniform1f(this.loc(this.composite, 'uInkDepth'), INK_DEPTH);
+    gl.uniform1f(this.loc(this.composite, 'uInkDensity'), INK_DENSITY);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.activeTexture(gl.TEXTURE0);
   }
 
-  private pass(prog: Prog, dst: Target, src: WebGLTexture, set: (u: Uniforms) => void) {
+  private pass(prog: Prog, dst: Target, src: WebGLTexture, set: (p: Prog) => void) {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fb);
     gl.viewport(0, 0, dst.w, dst.h);
     gl.useProgram(prog.p);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, src);
-    gl.uniform1i(prog.u.uTex, 0);
-    gl.uniform2f(prog.u.uScale, 1, 1);
-    gl.uniform2f(prog.u.uOffset, 0, 0);
-    set(prog.u);
+    gl.uniform1i(this.loc(prog, 'uTex'), 0);
+    gl.uniform2f(this.loc(prog, 'uScale'), 1, 1);
+    gl.uniform2f(this.loc(prog, 'uOffset'), 0, 0);
+    set(prog);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -839,15 +1059,16 @@ export class Renderer {
     this.aimOrbs.clear();
     const paper = currentTheme() === 'light';
     this.paper = paper;
+    const colorblind = game.save.data.settings.colorblind;
     const bumper = paper ? BUMPER_L : BUMPER;
     const pegGlow = paper ? PEG_GLOW_L : PEG_GLOW;
     const spinner = paper ? SPINNER_L : SPINNER_CORE;
     const well = paper ? WELL_L : WELL_COLOR;
-    const pegBall = paper ? [0.5, 0.5, 0.52] : [0.55, 0.6, 0.85];
-    const driftBall = paper ? [0.62, 0.62, 0.64] : [0.62, 0.66, 0.74];
-    const orbitDot = paper ? [0.7, 0.7, 0.72] : [0.7, 0.74, 0.85];
+    const pegBall = paper ? PEG_BALL_L : PEG_BALL_D;
+    const driftBall = paper ? DRIFT_BALL_L : DRIFT_BALL_D;
+    const orbitDot = paper ? ORBIT_DOT_L : ORBIT_DOT_D;
     const L = game.launcher;
-    const cur = PALETTE[game.queue[0]];
+    const cur = paletteAt(game.queue[0]);
     const playing = game.phase === 'playing' || game.phase === 'title';
 
     // ---- aiming guide
@@ -863,18 +1084,18 @@ export class Renderer {
       const reach = ORB_RADIUS + SHOT_RADIUS + 4;
       for (const o of game.orbs) {
         if (o.claimAt >= 0) continue;
-        for (let i = 0; i < pts.length; i += 3) {
-          if ((pts[i] - o.x) ** 2 + (pts[i + 1] - o.y) ** 2 < reach * reach) {
+        for (let i = 0; i + 1 < pts.length; i += 3) {
+          if ((pts[i]! - o.x) ** 2 + (pts[i + 1]! - o.y) ** 2 < reach * reach) {
             this.aimOrbs.add(o);
             break;
           }
         }
       }
-      this.drawAimTrail(pts, cur, t);
+      this.drawAimTrail(pts, this.aimOpen, cur, t);
       this.drawAimMarks(this.aimMarks, cur, t);
       if (this.aimFade < 1) {
         const k = this.aimFade * this.aimFade * (3 - 2 * this.aimFade);
-        for (let i = from; i < this.count; i++) this.inst[i * FLOATS + 7] *= k;
+        for (let i = from; i < this.count; i++) this.inst[i * FLOATS + 7] = this.inst[i * FLOATS + 7]! * k;
       }
     } else {
       this.aimFade = 0;
@@ -1018,6 +1239,10 @@ export class Renderer {
       const ts = s * 1.9;
       this.shade(x, by, ts * 0.85);
       this.glow(x, by, ts * 3, TOKEN, (0.35 + 0.15 * Math.sin(t * 3 + o.seed)) * a);
+      if (o.kind === 'prism') {
+        const pr = this.prismRgb(t, o.seed);
+        this.push(x, by, ts * 1.02, K_RING, pr[0] * 1.3, pr[1] * 1.3, pr[2] * 1.3, 0.72 * a, 1, 0, 0, 1, 0.12);
+      }
       if (onPath.has(o)) {
         // the aim guide runs through it: a pulsing ring says "this shot collects it"
         const p = 0.5 + 0.5 * Math.sin(t * 7);
@@ -1036,6 +1261,24 @@ export class Renderer {
       } else if (o.kind === 'harden') {
         // a small solid diamond
         this.push(x, by, ts * 0.38, K_TOKEN, ic, ic, ic, a, 1, 0, 0, 0, 1);
+      } else if (o.kind === 'prism') {
+        // radiant star + crisp diamond core
+        this.push(x, by, iw * 0.16, K_DROP, ic, ic, ic, a, 1, 0, 4.4);
+        this.push(x, by, iw * 0.16, K_DROP, ic, ic, ic, a, 0, 1, 4.4);
+        this.push(x, by, iw * 0.14, K_DROP, ic, ic, ic, a, Math.SQRT1_2, Math.SQRT1_2, 3.1);
+        this.push(x, by, iw * 0.14, K_DROP, ic, ic, ic, a, Math.SQRT1_2, -Math.SQRT1_2, 3.1);
+        this.push(x, by, ts * 0.24, K_TOKEN, ic, ic, ic, a, 1, 0, 0, 0, 1);
+      } else if (o.kind === 'quickdry') {
+        // sharp lightning bolt
+        const th = ts * 0.068;
+        for (const seg of QUICKDRY_SEGS) {
+          this.push(x + seg.mx * ts, by + seg.my * ts, th, K_DROP, ic, ic, ic, a, seg.dx, seg.dy, (seg.halfLen * ts) / th);
+        }
+      } else if (o.kind === 'blot') {
+        // organic ink splat cluster
+        for (const [bx, byOff, br] of BLOT_DOTS) {
+          this.push(x + bx * ts, by + byOff * ts, br * ts, K_DOT, ic, ic, ic, a, 1, 0, 0, 0);
+        }
       } else {
         // +1 drop
         this.push(x, by + ts * 0.06, ts * 0.26, K_DROP, ic, ic, ic, a, 0, -1, 0.5);
@@ -1045,22 +1288,22 @@ export class Renderer {
     // ---- particles
     const P = game.particles;
     for (let i = 0; i < P.count; i++) {
-      const life = P.life[i] / P.maxLife[i];
+      const life = P.life[i]! / P.maxLife[i]!;
       if (P.kind[i] === P_GLOW) {
-        const s = P.size[i] * (0.4 + 0.6 * life) * 2.2;
-        this.push(P.x[i], P.y[i], s, K_GLOW, P.r[i] * 1.6, P.g[i] * 1.6, P.b[i] * 1.6, life, 1, 0, 0, 1);
+        const s = P.size[i]! * (0.4 + 0.6 * life) * 2.2;
+        this.push(P.x[i]!, P.y[i]!, s, K_GLOW, P.r[i]! * 1.6, P.g[i]! * 1.6, P.b[i]! * 1.6, life, 1, 0, 0, 1);
       } else {
-        const vx = P.vx[i];
-        const vy = P.vy[i];
+        const vx = P.vx[i]!;
+        const vy = P.vy[i]!;
         const sp = Math.hypot(vx, vy);
-        const s = P.size[i] * Math.min(1, life * 3);
-        this.push(P.x[i], P.y[i], s, K_DROP, P.r[i], P.g[i], P.b[i], 1, vx, vy, Math.min(sp / 220, 1.6));
+        const s = P.size[i]! * Math.min(1, life * 3);
+        this.push(P.x[i]!, P.y[i]!, s, K_DROP, P.r[i]!, P.g[i]!, P.b[i]!, 1, vx, vy, Math.min(sp / 220, 1.6));
       }
     }
 
     // ---- splash droplets in the air: bigger and lifted the higher they are, over a faint shadow
     for (const d of game.drops) {
-      const c = PALETTE[d.color];
+      const c = paletteAt(d.color);
       const lift = d.z / 60;
       if (this.paper) this.push(d.x + 2, d.y + 2, d.size * 0.9, K_DOT, 0.3, 0.3, 0.32, 0.18 / (1 + lift), 1, 0, 0, 0);
       this.push(d.x, d.y - d.z * 0.35, d.size * (1 + 0.35 * lift), K_DOT, c[0] * 1.2, c[1] * 1.2, c[2] * 1.2, 0.9, 1, 0, 0, 1);
@@ -1069,6 +1312,7 @@ export class Renderer {
     // ---- wisps
     // the colour that can pop wisps right now: the shot in flight, or the loaded ink
     const popColor = game.shot ? game.shot.color : game.phase === 'playing' ? game.queue[0] : -1;
+    const prismPop = game.shot ? game.shot.prism : game.phase === 'playing' && game.prismReady;
     for (const w of game.wisps) {
       const b = clamp((t - w.born) / 0.45, 0, 1);
       if (b <= 0) continue;
@@ -1084,12 +1328,14 @@ export class Renderer {
         sealed = k;
       }
       const frz = clamp((game.freezeUntil - t) / 0.6, 0, 1) * 0.65;
-      const core = w.color > 0 ? PALETTE[w.color] : WISP_NEUTRAL;
+      const core: Readonly<RGB> = w.color > 0 ? paletteAt(w.color) : WISP_NEUTRAL;
       const tint = this.tint;
-      for (let k = 0; k < 3; k++) {
-        const halo = core[k] + (1 - core[k]) * 0.12;
-        tint[k] = halo + (ICE[k] - halo) * frz;
-      }
+      const halo0 = core[0] + (1 - core[0]) * 0.12;
+      const halo1 = core[1] + (1 - core[1]) * 0.12;
+      const halo2 = core[2] + (1 - core[2]) * 0.12;
+      tint[0] = halo0 + (ICE[0] - halo0) * frz;
+      tint[1] = halo1 + (ICE[1] - halo1) * frz;
+      tint[2] = halo2 + (ICE[2] - halo2) * frz;
       const cr = core[0] + (ICE[0] - core[0]) * frz;
       const cg = core[1] + (ICE[1] - core[1]) * frz;
       const cb = core[2] + (ICE[2] - core[2]) * frz;
@@ -1114,9 +1360,10 @@ export class Renderer {
       const wob = w.kind === 'hunter' ? 1.8 : w.kind === 'eater' ? 0.6 : 1;
       // a small, faint glow only: a big one blurred the face and merged nearby wisps
       this.glow(x, y, s * 1.5, tint, 0.08 + w.hot * 0.5 + sealed * 0.6);
+      const locked = game.popPreview.includes(w) && b >= 1 && this.aimFade > 0.5;
       // the shot as aimed would pop this wisp: lock on with a bolder, quicker
       // ring and four ticks that close in and turn, so it reads as "fire now"
-      if (game.popPreview.includes(w) && b >= 1 && this.aimFade > 0.5) {
+      if (locked) {
         const p = 0.5 + 0.5 * Math.sin(t * 9 + w.seed);
         const R = w.r * (2.05 + 0.18 * p);
         this.push(x, y, R, K_RING, core[0] * 1.6, core[1] * 1.6, core[2] * 1.6, 0.95, 1, 0, 0, 1, 0.3);
@@ -1129,7 +1376,7 @@ export class Renderer {
           this.push(x + ca * d, y + sa * d, w.r * 0.2, K_DROP, core[0] * 1.4, core[1] * 1.4, core[2] * 1.4, 1, ca, sa, 1.4);
         }
         this.glow(x, y, R * 2.2, core, 0.25 + 0.2 * p);
-      } else if (w.color === popColor && w.popAt < 0 && b >= 1) {
+      } else if ((w.color === popColor || (prismPop && w.color > 0)) && w.popAt < 0 && b >= 1) {
         // a pulsing ring marks wisps the current ink can pop
         const pulse = 0.5 + 0.5 * Math.sin(t * 5 + w.seed);
         this.push(
@@ -1149,7 +1396,11 @@ export class Renderer {
         );
       }
       this.push(x, y, s, K_WISP, cr, cg, cb, 1, dx, dy, st, 0, w.seed, wob * (1 - frz * 0.7), w.hot, WISP_STYLE[w.kind]);
-      if (w.popAt < 0) this.eyes(w, x, y, s * 0.42, t);
+      const wr = s * 0.42;
+      this.eyes(w, x, y, wr, t, locked || w.popAt >= 0);
+      if (colorblind && w.color > 0 && w.popAt < 0) {
+        this.drawColorBadge(x, y + wr * 1.25, 5.2 * pop, w.color, b, false);
+      }
     }
 
     // ---- shot
@@ -1157,11 +1408,32 @@ export class Renderer {
     if (sh) {
       const x = sh.px + (sh.x - sh.px) * alpha;
       const y = sh.py + (sh.y - sh.py) * alpha;
-      const c = PALETTE[sh.color];
+      const c = paletteAt(sh.color);
       this.glow(x, y, 26, c, 0.4);
       if (sh.hard) {
         this.glow(x, y, 60, GOLD, 0.6);
         this.push(x, y, SHOT_RADIUS * 1.9, K_RING, 1.3, 1.05, 0.5, 0.9, 1, 0, 0, 1, 0.18);
+      }
+      if (sh.prism) {
+        const p1 = this.prismRgb(t, 0);
+        this.glow(x, y, 52, p1, 0.55);
+        this.push(
+          x,
+          y,
+          SHOT_RADIUS * (2.15 + 0.2 * Math.sin(t * 10)),
+          K_RING,
+          p1[0] * 1.4,
+          p1[1] * 1.4,
+          p1[2] * 1.4,
+          0.95,
+          1,
+          0,
+          0,
+          1,
+          0.22,
+        );
+        const p2 = this.prismRgb(t, Math.PI);
+        this.push(x, y, SHOT_RADIUS * 1.55, K_RING, p2[0] * 1.4, p2[1] * 1.4, p2[2] * 1.4, 0.85, 1, 0, 0, 1, 0.18);
       }
       this.push(x, y, SHOT_RADIUS, K_DROP, c[0], c[1], c[2], 1, sh.vx, sh.vy, 0.9);
     }
@@ -1194,6 +1466,7 @@ export class Renderer {
     const dy = Math.sin(shown);
     const charge = this.charge;
     const hard = game.hardCharges > 0 && game.phase === 'playing';
+    const prism = game.prismReady && game.phase === 'playing';
     const ink = hard ? GOLD : cur;
     const fired = t - L.firedAt;
 
@@ -1209,9 +1482,9 @@ export class Renderer {
     const size = TURRET_R * (1 + 0.12 * this.squash);
     // a new loaded ink rises through the drop over most of a second; the next
     // ink in the queue tints its base, easing over when the queue changes
-    const curIdx = game.queue[0];
+    const curIdx = game.queue[0] ?? 0;
     if (curIdx !== this.inkIdx) {
-      const old = this.inkIdx >= 0 ? PALETTE[this.inkIdx] : cur;
+      const old = this.inkIdx >= 0 ? paletteAt(this.inkIdx) : cur;
       this.dropPrev[0] = old[0];
       this.dropPrev[1] = old[1];
       this.dropPrev[2] = old[2];
@@ -1219,16 +1492,21 @@ export class Renderer {
       this.inkIdx = curIdx;
     }
     this.dropPrev[3] = clamp((t - this.inkT0) / 0.9, 0, 1);
-    const nxt = game.queue.length > 1 ? PALETTE[game.queue[1]] : cur;
+    const nxt = game.queue.length > 1 ? paletteAt(game.queue[1]) : cur;
     // the pool at the base holds the next ink. When the loaded ink changes,
     // that pool is what rises through the drop; once it has risen, the
     // following ink seeps in at the base as the new pool
     const since = t - this.inkT0;
     const refill = clamp((since - 0.75) / 0.45, 0, 1);
-    if (refill === 0) for (let k = 0; k < 3; k++) this.dropNext[k] = nxt[k];
-    else {
+    if (refill === 0) {
+      this.dropNext[0] = nxt[0];
+      this.dropNext[1] = nxt[1];
+      this.dropNext[2] = nxt[2];
+    } else {
       const ke = 1 - Math.exp(-dtR * 5);
-      for (let k = 0; k < 3; k++) this.dropNext[k] += (nxt[k] - this.dropNext[k]) * ke;
+      this.dropNext[0] = this.dropNext[0]! + (nxt[0] - this.dropNext[0]!) * ke;
+      this.dropNext[1] = this.dropNext[1]! + (nxt[1] - this.dropNext[1]!) * ke;
+      this.dropNext[2] = this.dropNext[2]! + (nxt[2] - this.dropNext[2]!) * ke;
     }
     this.dropNext[3] = 0.97 * refill * refill * (3 - 2 * refill);
     this.dropU[0] = this.lean * 1.6;
@@ -1246,6 +1524,12 @@ export class Renderer {
       const k = clamp((charge - 0.35) / 0.45, 0, 1);
       this.push(tipX + dx * 4, tipY + dy * 4, 10 * (1 + 0.12 * Math.sin(t * 6)) * k, K_RING, 1.3, 1.05, 0.5, 0.85, 1, 0, 0, 1, 0.16);
     }
+    if (prism && ready) {
+      const pr = this.prismRgb(t, 0);
+      const pulse = 1 + 0.14 * Math.sin(t * 7);
+      this.glow(tipX + dx * 4, tipY + dy * 4, 34, pr, 0.45);
+      this.push(tipX + dx * 4, tipY + dy * 4, 12.5 * pulse, K_RING, pr[0] * 1.4, pr[1] * 1.4, pr[2] * 1.4, 0.95, 1, 0, 0, 1, 0.2);
+    }
     this.glow(tipX, tipY, 22, ink, 0.08 + 0.2 * charge);
     // muzzle flash
     if (fired >= 0 && fired < 0.18) {
@@ -1257,24 +1541,36 @@ export class Renderer {
       this.push(mx, my, 8 + 26 * (1 - f), K_RING, cur[0] * 1.5, cur[1] * 1.5, cur[2] * 1.5, f, 1, 0, 0, 1, 0.12);
     }
 
-    // ---- bay: the loaded colour and the next ones, centred
+    // ---- bay: the loaded colour and the next ones, centred as living ink pools
     const bayY = ARENA_H + BAY_H * 0.58;
-    for (let i = 1; i < game.queue.length; i++) {
-      const c = PALETTE[game.queue[i]];
-      const px = NEXT_X + (i - 1) * NEXT_DX;
-      const s = i === 1 ? 15 : 11;
+    const nextStart = game.shot ? 0 : 1;
+    for (let slot = 0; slot < 2; slot++) {
+      const qi = nextStart + slot;
+      if (qi >= game.queue.length) break;
+      const colorIdx = game.queue[qi]!;
+      const c = paletteAt(colorIdx);
+      const px = NEXT_X + slot * NEXT_DX;
+      const s = slot === 0 ? 15 : 11;
       this.glow(px, bayY, s * 3, c, 0.35);
       this.shade(px, bayY, s);
-      this.push(px, bayY, s, K_BALL, c[0], c[1], c[2], 1);
+      this.push(px, bayY, s, K_CHIP, c[0], c[1], c[2], 1, 1, 0, 0, 0, (slot + 1) * 2.1);
+      if (colorblind) this.drawColorBadge(px, bayY, s * 0.46, colorIdx, 1, true);
     }
-    // the loaded colour: a big ringed chip left of the queue
+    // the loaded colour: a big ringed liquid ink pool left of the queue
     if (game.queue.length > 0) {
-      const c = PALETTE[game.shot ? game.shot.color : game.queue[0]];
+      const loadedIdx = game.shot ? game.shot.color : game.queue[0]!;
+      const c = paletteAt(loadedIdx);
       const px = LOADED_X;
       this.glow(px, bayY, 66, c, 0.55);
-      this.push(px, bayY, 28, K_RING, 1, 1, 1, 0.9, 1, 0, 0, 1, 0.12);
+      if (prismPop) {
+        const pr = this.prismRgb(t, 0.5);
+        this.push(px, bayY, 28, K_RING, pr[0] * 1.4, pr[1] * 1.4, pr[2] * 1.4, 0.95, 1, 0, 0, 1, 0.15);
+      } else {
+        this.push(px, bayY, 28, K_RING, 1, 1, 1, 0.9, 1, 0, 0, 1, 0.12);
+      }
       this.shade(px, bayY, 21);
-      this.push(px, bayY, 21, K_BALL, c[0], c[1], c[2], 1);
+      this.push(px, bayY, 21, K_CHIP, c[0], c[1], c[2], 1, 1, 0, 0, 0, 0.4);
+      if (colorblind) this.drawColorBadge(px, bayY, 8.8, loadedIdx, 1, true);
     }
   }
 }
