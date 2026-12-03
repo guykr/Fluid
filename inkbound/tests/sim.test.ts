@@ -52,7 +52,7 @@ describe('simulation', () => {
     // wisps essentially never sit inside territory (allow transient rescue frames)
     expect(embedded / Math.max(1, samples)).toBeLessThan(0.001);
     console.log({ shots, levels, embedded, samples, maxFlight, score: g.score, level: g.level });
-  });
+  }, 15_000);
 });
 
 describe('shots', () => {

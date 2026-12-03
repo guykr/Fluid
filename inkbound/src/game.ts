@@ -1930,7 +1930,9 @@ export class Game {
       cache.prism !== prism ||
       cache.gridVer !== grid.version ||
       cache.bounces !== this.bounces;
-    if (!changed && this.t - this.previewAt < 0.08) return;
+    // Throttle: at most 20 Hz while sliding/aiming (never 120 Hz), and ~8 Hz while stationary for moving wisps.
+    const minInterval = changed ? 0.05 : 0.12;
+    if (this.t - this.previewAt < minInterval) return;
     this.previewAt = this.t;
     cache.s = L.s;
     cache.angle = L.angle;
