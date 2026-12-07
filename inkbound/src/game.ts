@@ -469,6 +469,8 @@ export class Game {
     this.orbTimer = 12;
 
     if (announce) {
+      // read before setRun raises it: a level's card only shows the first time it is reached
+      const firstVisit = level > this.save.data.records.bestLevel;
       if (!this.daily) {
         // the run is saved as it stands at each level start, so Continue
         // replays this level fresh with the same score, drops and charges
@@ -482,7 +484,7 @@ export class Game {
       }
       this.events.push({ type: 'levelstart', level, target: this.spec.target, bouncy: this.spec.wallBounces > 0 });
       const intro = INTROS[level];
-      if (intro && !this.daily) this.events.push({ type: 'intro', cards: [intro] });
+      if (intro && firstVisit && !this.daily) this.events.push({ type: 'intro', cards: [intro] });
     }
   }
 

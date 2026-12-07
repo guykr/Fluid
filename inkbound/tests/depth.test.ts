@@ -544,6 +544,27 @@ describe('QA fixes', () => {
     }
   });
 
+  it('shows a level card only the first time that level is reached', () => {
+    const g = new Game(new SaveStore(null), 9);
+    const introAt = (l: number) => {
+      g.events.length = 0;
+      g.setupLevel(l, true);
+      return g.events.some((e) => e.type === 'intro');
+    };
+    expect(introAt(1)).toBe(true);
+    expect(introAt(2)).toBe(true);
+    expect(introAt(3)).toBe(true);
+    // a second game: levels 1-3 were seen, level 4 is new
+    g.startGame();
+    expect(introAt(1)).toBe(false);
+    expect(introAt(3)).toBe(false);
+    expect(introAt(4)).toBe(true);
+    // levelstart itself is still announced
+    g.events.length = 0;
+    g.setupLevel(2, true);
+    expect(g.events.some((e) => e.type === 'levelstart')).toBe(true);
+  });
+
   it('level 1 is cleared by popping, level 2 is harder than level 1', () => {
     expect(levelSpec(1).target).toBeGreaterThan(0.9);
     expect(levelSpec(2).wisps).toBeGreaterThan(levelSpec(1).wisps);

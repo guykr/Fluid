@@ -102,6 +102,7 @@ export class Hud {
   private lastDropWarn = false;
   private lastAriaPct = '';
   private lastHasRun: boolean | null = null;
+  private lastPlayed: boolean | null = null;
   private lastAllPopped: boolean | null = null;
   private lastNewBest: boolean | null = null;
   private lastDailyDone: boolean | null = null;
@@ -512,8 +513,12 @@ export class Hud {
       if (hasRun !== this.lastHasRun) {
         this.lastHasRun = hasRun;
         this.elBtnNew.hidden = !hasRun;
-        // returning with a run: they know the rules, so the card becomes a compact welcome back
-        this.panels.title?.classList.toggle('has-run', hasRun);
+      }
+      // anyone who has started a game knows the rules, so the card folds them away
+      const played = hasRun || far >= 1;
+      if (played !== this.lastPlayed) {
+        this.lastPlayed = played;
+        this.panels.title?.classList.toggle('played', played);
       }
       this.set(
         this.elDailyBadge,

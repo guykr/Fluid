@@ -1219,13 +1219,14 @@ kbd {
 .runinfo:empty {
   display: none;
 }
-.panel[data-panel='title'].has-run .how,
-.panel[data-panel='title'].has-run .more {
+.panel[data-panel='title'].played .how,
+.panel[data-panel='title'].played .more {
   display: none;
 }
 /* with the rules folded away, keep the wordmark and the Continue block
    together in the middle of the board instead of pinned to its two ends */
-.panel[data-panel='title'].has-run {
+/* (`.played`: a game has been started before, so the rules are known) */
+.panel[data-panel='title'].played {
   justify-content: center;
   gap: clamp(20px, calc(var(--bw) * 0.07), 36px);
 }
